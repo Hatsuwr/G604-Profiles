@@ -2,9 +2,9 @@
 
 Edit the five onboard profiles on a Logitech G604, save them to the mouse, and close the app. If you want different button layouts for different programs, optional app switching can select a saved slot when you change windows.
 
-**[Download the Windows x64 preview](https://github.com/Hatsuwr/G604-Profiles/releases/tag/v0.9.2-preview)** · [Setup and backup guide](docs/guide.md) · [Report an issue](https://github.com/Hatsuwr/G604-Profiles/issues)
+**[Windows x64 releases](https://github.com/Hatsuwr/G604-Profiles/releases)** · [Setup and backup guide](docs/guide.md) · [Report an issue](https://github.com/Hatsuwr/G604-Profiles/issues)
 
-One portable executable, about 211 KiB. No installer or service. G HUB does not need to be running. This is an independent project built with assistance from OpenAI Codex.
+One portable executable, about 216 KiB. No installer or service. G HUB does not need to be running. This is an independent project built with assistance from OpenAI Codex.
 
 ![G604 Profiles editor showing the five onboard slots, DPI settings, thumb button map and Standard and G-Shift assignments](docs/editor.png)
 
@@ -28,7 +28,9 @@ Assign an executable to an enabled slot and choose a default for everything else
 
 ![App switching settings with two example browser rules and a default slot](docs/app-switching.png)
 
-The background process listens for foreground window changes and selects existing slots without rewriting them. Close or minimize to keep switching active. Use **Exit** to stop it. **Start in the tray at sign-in** works independently of switching. If the icon is hidden, run the EXE again to reopen the editor.
+Starting with 0.9.3, the same EXE runs the editor and switcher in separate processes. The switcher listens for foreground window changes and selects existing slots without rewriting them. Close or minimize the editor after saving to free its memory and leave switching active. Minimizing with unsaved changes keeps the draft in memory. **Exit** stops both processes.
+
+**Start in the tray at sign-in** works independently of switching. If the icon is hidden, run the EXE again to reopen the editor. With switching off, closing the editor exits the app completely.
 
 ## Build and test
 

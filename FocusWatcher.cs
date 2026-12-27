@@ -39,12 +39,13 @@ internal sealed class FocusWatcher : IDisposable {
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode,ExactSpelling=true,SetLastError=true)]
     static extern bool QueryFullProcessImageNameW(SafeProcessHandle process,uint flags,StringBuilder name,ref int count);
 
-    public FocusWatcher(Action<string> changed) {
+    readonly Action editorActive;
+    public FocusWatcher(Action<string> changed,Action editorActive=null) {
         if(changed==null)throw new ArgumentNullException("changed");
         dispatcher=Dispatcher.CurrentDispatcher;
         if(dispatcher.HasShutdownStarted || dispatcher.HasShutdownFinished)
             throw new InvalidOperationException("The window dispatcher is shutting down.");
-        this.changed=changed;
+        this.changed=changed;this.editorActive=editorActive;
         ownPid=GetCurrentProcessId();
         if(!ProcessIdToSessionId(ownPid,out session))
             throw new InvalidOperationException("Windows could not identify the current session.");
@@ -110,6 +111,9 @@ internal sealed class FocusWatcher : IDisposable {
         uint pid,sid;
         if(GetWindowThreadProcessId(window,out pid)==0 || pid==0 || pid==ownPid ||
            !ProcessIdToSessionId(pid,out sid) || sid!=session)return;
+        // All editor-owned windows, including modal dialogs, should leave
+        // the manually selected slot alone.
+        if(Session.IsEditor(pid)){if(editorActive!=null)editorActive();return;}
         var name=new StringBuilder(256);
         if(GetClassNameW(window,name,name.Capacity)==0)return;
         string cls=name.ToString();

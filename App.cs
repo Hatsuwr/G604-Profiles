@@ -28,7 +28,7 @@ internal class Editor {
     public ImageData Live;
     readonly object receiver;
     readonly ProfileHost host;
-    bool quitting;
+    bool quitting,closeWhenIdle;
     ImageData pendingSave,previous;
     internal readonly DpiMonitor Sensor;
     internal Func<Window,string,byte[],byte[],byte[]> ChooseBinding=BindingPicker.Edit;
@@ -63,10 +63,16 @@ internal class Editor {
             T("CurrentDpi").Text=value>0?value.ToString("N0"):"—";
         });
         Sensor.ActiveSlot=ActiveChanged;
-        W.Activated+=(s,e)=>{Sensor.IntervalMs=250;if(host!=null)host.CancelPending();};
+        W.Activated+=(s,e)=>Sensor.IntervalMs=250;
         W.Deactivated+=(s,e)=>Sensor.IntervalMs=750;
         W.StateChanged+=(s,e)=>{
-            if(Resident&&W.WindowState==WindowState.Minimized)W.Hide();
+            if(Resident&&W.WindowState==WindowState.Minimized){
+                W.Hide();
+                if(!dirty&&!busy)W.Dispatcher.BeginInvoke(new Action(()=>{
+                    if(!W.IsVisible&&!busy&&!dirty)W.Close();
+                }));
+                else if(busy)closeWhenIdle=true;
+            }
             WatchDpi();
         };
         W.IsVisibleChanged+=(s,e)=>WatchDpi();
@@ -99,7 +105,9 @@ internal class Editor {
         B("Standard").Click+=(s,e)=>{second=false;Assignments();};
         B("Gshift").Click+=(s,e)=>{second=true;Assignments();};
         W.Closing+=(s,e)=>{
-            if(!quitting&&Resident){e.Cancel=true;W.Hide();return;}
+            if(!quitting&&Resident&&busy&&!dirty){
+                e.Cancel=true;closeWhenIdle=true;W.Hide();return;
+            }
             if(busy){e.Cancel=true;Status("Wait for the mouse operation to finish before closing.");}
             else if(!MayDrop())e.Cancel=true;
         };
@@ -112,6 +120,8 @@ internal class Editor {
         if((busy||dirty)&&!W.IsVisible)host.ShowEditor();
         quitting=true;W.Close();quitting=false;
     }
+    internal bool Quitting{get{return quitting;}}
+    internal void Reopened(){closeWhenIdle=false;}
     internal void Problem(string message){Status(message,true);}
     internal void SwitchStatus(string state,string issue){
         var toggle=B("AppSwitch");
@@ -380,7 +390,7 @@ internal class Editor {
         var dispatcher=W.Dispatcher;
         Task.Run(()=> {
             ImageData next=null; Exception failure=null;
-            try { lock(receiver)using(var h=Transport.Open()){next=fn(new Device(h.Request));} }
+            try { lock(receiver)using(ReceiverLease.Enter())using(var h=Transport.Open()){next=fn(new Device(h.Request));} }
             catch(Exception e) {failure=e;}
             if(!dispatcher.HasShutdownStarted)
                 dispatcher.BeginInvoke(new Action(()=>Finish(next,failure,number,done)));
@@ -415,12 +425,15 @@ internal class Editor {
             T("Version").Text="LIGHTSPEED    /    Onboard memory";Status("Use Refresh to read the current settings. No action will retry automatically.",true);
             dirty=pendingSave!=null;Live=null;
             if(dirty)Status("Draft retained. Refresh to check what reached the mouse. No save will retry automatically.",true);
-        }finally{busy=false;B("Refresh").IsEnabled=true;Controls();WatchDpi();if(host!=null)host.SetEditing(false);}
+        }finally{
+            busy=false;B("Refresh").IsEnabled=true;Controls();WatchDpi();if(host!=null)host.SetEditing(false);
+            if(closeWhenIdle&&!dirty&&!W.IsVisible){closeWhenIdle=false;W.Close();}
+        }
     }
     [STAThread]
     public static void Main(string[] args){
-        bool background=args.Contains("--background");
-        try{ProfileHost.Run(background);}
+        bool startup=args.Contains("--background"),background=startup||args.Contains("--switcher");
+        try{ProfileHost.Run(background,startup);}
         catch(Exception e){
             if(!background)try{Theme.Install();Theme.Notice(null,"Unable to open G604 Profiles",e.Message);}catch{System.Diagnostics.Trace.WriteLine(e.Message);}
         }

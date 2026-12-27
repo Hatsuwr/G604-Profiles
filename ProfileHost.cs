@@ -1,19 +1,18 @@
 using System;
 using System.IO;
-using System.Threading;
 using System.Windows;
 using System.Reflection;
 using System.Runtime.InteropServices;
-using System.Windows.Interop;
 using Forms=System.Windows.Forms;
 using Drawing=System.Drawing;
 using Microsoft.Win32;
+using Command=G604.Session.Command;
 
 [assembly: AssemblyTitle("G604 Profiles")]
 [assembly: AssemblyProduct("G604 Profiles")]
-[assembly: AssemblyVersion("0.9.2.0")]
-[assembly: AssemblyFileVersion("0.9.2.0")]
-[assembly: AssemblyInformationalVersion("0.9.2-preview")]
+[assembly: AssemblyVersion("0.9.3.0")]
+[assembly: AssemblyFileVersion("0.9.3.0")]
+[assembly: AssemblyInformationalVersion("0.9.3-preview")]
 
 namespace G604 {
 internal sealed class ProfileHost : IDisposable {
@@ -27,16 +26,13 @@ internal sealed class ProfileHost : IDisposable {
     Forms.ContextMenuStrip menu;
     Forms.ToolStripItem pause;
     Drawing.Icon icon;
-    bool paused,editing,disposed;
+    bool paused,editing,disposed,stopping;
     string issue;
-    internal bool TrayVisible{get{return tray!=null&&tray.Visible;}}
-    internal bool HasEditor{get{return editor!=null;}}
     internal ProfileHost(Application application,SwitchOptions options){
         app=application;Options=options;
     }
-    internal void Start(bool background){
+    internal void StartSwitcher(){
         Configure(Options);
-        if(!background){ShowEditor();return;}
         // Startup can provide a tray launcher without monitoring focus or the mouse.
         if(!Options.Enabled&&Options.Startup&&!Options.HideIcon){CreateTray();UpdateUi();}
     }
@@ -45,7 +41,7 @@ internal sealed class ProfileHost : IDisposable {
         var newEngine=next.Enabled?new SwitchEngine(receiver,next,OnSwitch):null;
         FocusWatcher newFocus=null;
         if(newEngine!=null){
-            try{newFocus=new FocusWatcher(newEngine.Focus);}
+            try{newFocus=new FocusWatcher(newEngine.Focus,newEngine.Invalidate);}
             catch{newEngine.Dispose();throw;}
         }
         StopSwitching();
@@ -55,7 +51,6 @@ internal sealed class ProfileHost : IDisposable {
             if(!next.HideIcon)CreateTray();
             SystemEvents.PowerModeChanged+=PowerChanged;
             SystemEvents.SessionSwitch+=SessionChanged;
-            engine.Hold(editing);
             watcher.Refresh();
         }
         UpdateUi();
@@ -89,24 +84,32 @@ internal sealed class ProfileHost : IDisposable {
         if(e.Reason==SessionSwitchReason.SessionUnlock)Post(ResumeFocus);
         if(e.Reason==SessionSwitchReason.SessionLock)Post(CancelPending);
     }
-    internal void CancelPending(){if(engine!=null)engine.Invalidate();}
+    void CancelPending(){if(engine!=null)engine.Invalidate();}
     internal void ResumeFocus(){
         CancelPending();
         if(watcher!=null)watcher.Refresh();
     }
     internal void SetEditing(bool busy){
         editing=busy;
-        if(engine==null)return;
-        engine.Hold(paused||busy);
-        if(!busy&&!paused)watcher.Refresh();
+        // The receiver lease prevents overlap even if a notification arrives
+        // late. No permanent "busy" latch survives a crashed editor.
+        if(Options.Enabled)Session.Send(true,busy?Command.Cancel:Command.Refresh);
     }
     internal void TogglePause(){
+        if(!Session.IsSwitcher){
+            if(!Session.Send(true,Command.Pause)){
+                issue="Switcher unavailable. Reapply the app rules to restart it.";UpdateUi();
+            }
+            return;
+        }
         if(engine==null)return;
-        paused=!paused;issue=null;SetEditing(editing);UpdateUi();
+        paused=!paused;issue=null;
+        engine.Hold(paused);
+        if(!paused)watcher.Refresh();
+        UpdateUi();
     }
     void OnSwitch(int slot,string error){
         issue=error;
-        if(editor!=null&&slot!=0&&editor.Live!=null&&editor.Live.Unit==Options.Unit)editor.ActiveChanged(slot);
         UpdateUi();
     }
     void UpdateUi(){
@@ -116,6 +119,40 @@ internal sealed class ProfileHost : IDisposable {
             tray.Text=!Options.Enabled?"G604 Profiles":"G604 Profiles · "+(issue!=null?"Open editor to check mouse":paused?"Switching paused":"App switching on");
         }
         if(editor!=null)editor.SwitchStatus(state,issue);
+        if(Session.IsSwitcher)Session.Send(false,Command.State,paused?1:issue!=null?2:0);
+    }
+    bool Receive(Command command,int value){
+        if(disposed||stopping)return false;
+        if(command==Command.Open){Post(ShowEditor);return true;}
+        if(command==Command.Quit){Post(Quit);return true;}
+        if(!Session.IsSwitcher){
+            if(command!=Command.State||!Options.Enabled)return false;
+            paused=value==1;
+            issue=value==2?"Automatic switching failed. Wake the mouse and check the active slot and rules.":null;
+            UpdateUi();return true;
+        }
+        switch(command){
+            case Command.Sync:
+            case Command.Apply:
+                if(value==0){Stop();return true;}
+                if(command==Command.Apply||!Options.Enabled){
+                    var next=SwitchOptions.Load(SwitchOptions.SettingsPath);
+                    if(!next.Enabled)return false;
+                    Configure(next);
+                }else UpdateUi();
+                return true;
+            case Command.Cancel: CancelPending();return true;
+            case Command.Refresh: ResumeFocus();return true;
+            case Command.Pause: TogglePause();return true;
+            case Command.Stop: Stop();return true;
+            default:return false;
+        }
+    }
+    void Stop(){
+        if(stopping)return;
+        stopping=true;StopSwitching();
+        // Let the Win32 message return before destroying its window.
+        Post(()=>app.Shutdown());
     }
     [DllImport("user32.dll")]
     static extern bool DestroyIcon(IntPtr handle);
@@ -178,16 +215,23 @@ internal sealed class ProfileHost : IDisposable {
         tray.Visible=true;
     }
     internal void ShowEditor(){
-        if(disposed)return;
+        if(disposed||stopping)return;
+        if(Session.IsSwitcher){
+            if(!Session.Send(false,Command.Open))Session.Launch("");
+            return;
+        }
         if(editor==null){
             editor=new Editor(receiver,this);
-            editor.W.Closed+=(s,e)=>{Dispose();app.Shutdown();};
+            editor.W.Closed+=(s,e)=>{
+                if(editor.Quitting)Session.Send(true,Command.Stop);
+                Dispose();app.Shutdown();
+            };
             app.MainWindow=editor.W;
         }
+        editor.Reopened();
         var w=editor.W;
         if(!w.IsVisible)w.Show();
         if(w.WindowState==WindowState.Minimized)w.WindowState=WindowState.Normal;
-        if(!Options.Enabled&&tray!=null)RemoveTray();
         w.Activate();UpdateUi();
         if(editor.Live==null&&!editing)editor.Refresh();
     }
@@ -197,57 +241,60 @@ internal sealed class ProfileHost : IDisposable {
         var old=Options;
         try{
             next.Bind(editor.Live);
-            Configure(next);
-            next.Save(SwitchOptions.SettingsPath,SwitchOptions.SetStartup);
+            // Save() commits the file first and rolls it back if either the
+            // live switcher or the login registration cannot be updated.
+            next.Save(SwitchOptions.SettingsPath,on=>{
+                SwitchOptions.SetStartup(on);
+                try{Session.Sync(next.Enabled,true);}
+                catch{SwitchOptions.SetStartup(old.Startup);throw;}
+            });
+            Options=next;paused=false;issue=null;UpdateUi();
         }catch(Exception ex){
-            if(Options!=old)Configure(old);
             Theme.Notice(editor.W,"App switching settings were not saved",ex.Message);
         }
     }
     internal void Quit(){
         if(editor!=null)editor.Quit();
-        else {Dispose();app.Shutdown();}
+        else if(!Session.Send(false,Command.Quit))Stop();
     }
     public void Dispose(){
         if(disposed)return;
         disposed=true;StopSwitching();
     }
 
-    const string WakeName=@"Local\G604Profiles-9B0D1274-Open";
     internal static bool ShouldStart(bool background,SwitchOptions config){
         return !background || config.Startup;
     }
-    public static void Run(bool background){
-        bool first;
-        using(var wake=new EventWaitHandle(false,EventResetMode.AutoReset,WakeName,out first)){
-            if(!first){if(!background)wake.Set();return;}
-            var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
-            var options=new SwitchOptions();
+    public static void Run(bool background,bool startup){
+        var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
+        using(var host=new ProfileHost(app,new SwitchOptions()))
+        using(var session=Session.Join(background,host.Receive)){
+            if(session==null)return;
             string loadError=null;
-            try{options=SwitchOptions.Load(SwitchOptions.SettingsPath);}
+            try{host.Options=SwitchOptions.Load(SwitchOptions.SettingsPath);}
             catch(Exception ex){loadError=ex.Message;}
-            if(!ShouldStart(background,options))return;
-            using(var host=new ProfileHost(app,options)){
-                var registration=ThreadPool.RegisterWaitForSingleObject(wake,(s,t)=>host.Post(host.ShowEditor),null,Timeout.Infinite,false);
-                try{
-                    app.DispatcherUnhandledException+=(s,e)=>{
-                        e.Handled=true;
-                        host.issue=e.Exception.Message;
-                        host.UpdateUi();
-                        if(host.editor!=null)host.editor.Problem(e.Exception.Message);
-                    };
-                    app.SessionEnding+=(s,e)=>{if(host.editor!=null)host.editor.EndSession();};
-                    try{host.Start(background);}
-                    catch(Exception ex){
-                        if(background)return;
-                        host.Configure(new SwitchOptions());host.ShowEditor();
-                        loadError=ex.Message;
-                    }
-                    if(loadError!=null&&!background)
-                        Theme.Notice(host.editor.W,"App switching is off",loadError+"\n\nOpen App switching to review the settings.");
-                    app.Run();
-                }finally{registration.Unregister(null);}
+            app.DispatcherUnhandledException+=(s,e)=>{
+                e.Handled=true;
+                host.issue=e.Exception.Message;
+                host.UpdateUi();
+                if(host.editor!=null)host.editor.Problem(e.Exception.Message);
+            };
+            app.SessionEnding+=(s,e)=>{if(host.editor!=null)host.editor.EndSession();};
+            if(background){
+                if(startup ? !ShouldStart(true,host.Options) : !host.Options.Enabled)return;
+                if(!host.Options.Enabled&&Session.EditorOpen)return;
+                host.StartSwitcher();
+                Session.Ready();
+            }else{
+                try{Session.Sync(host.Options.Enabled,false);}
+                catch(Exception ex){loadError=ex.Message;}
+                host.ShowEditor();
+                if(loadError!=null){
+                    host.issue=loadError;host.UpdateUi();
+                    Theme.Notice(host.editor.W,"Check app switching",loadError+"\n\nOpen App switching to review the settings.");
+                }
             }
+            app.Run();
         }
     }
 }

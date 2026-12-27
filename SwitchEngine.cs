@@ -46,7 +46,7 @@ internal sealed class SwitchEngine : IDisposable {
         Task.Run(()=>{
             int slot=0;Exception error=null;
             try{
-                lock(receiver){
+                lock(receiver)using(ReceiverLease.Enter()){
                     if(version==generation)slot=Select(options.Unit,target,()=>version==generation);
                 }
             }catch(Exception ex){error=ex;}

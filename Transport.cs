@@ -194,7 +194,10 @@ namespace G604
             lock (gate)
             {
                 if (file.IsClosed) throw new ObjectDisposedException("Transport");
-                int id = 8 + (Interlocked.Increment(ref lastId) & 7);
+                // Both HID handles can receive the same reports. A long-lived
+                // editor DPI reader must never accept a queued switcher reply.
+                int next = Interlocked.Increment(ref lastId) & int.MaxValue;
+                int id = Session.IsSwitcher ? 1 + (next % 7) : 8 + (next & 7);
                 byte fn = (byte)(functionWithLowNibbleZero | id);
                 byte[] packet = new byte[ReportSize];
                 packet[0] = 0x11; packet[1] = Device; packet[2] = featureIndex; packet[3] = fn;

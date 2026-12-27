@@ -48,7 +48,7 @@ internal sealed class DpiMonitor {
         while(id==session){
             try {
                 Source sensor;
-                lock(receiver){
+                lock(receiver)using(ReceiverLease.Enter()){
                     if(id!=session)return;
                     sensor=Connect(image);
                 }
@@ -57,7 +57,7 @@ internal sealed class DpiMonitor {
                     while(id==session){
                         int value;
                         int slot=-1;
-                        lock(receiver){
+                        lock(receiver)using(ReceiverLease.Enter()){
                             if(id!=session)return;
                             value=sensor.Read();
                             if(sensor.Active!=null&&count++%((IntervalMs<=250)?4:2)==0)slot=sensor.Active();

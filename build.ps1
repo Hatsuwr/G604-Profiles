@@ -10,7 +10,7 @@ try {
   if($Test){$argsBuild+=@('/target:exe','/main:G604.Checks','Checks.cs')} else {$argsBuild+='/target:winexe'}
   $argsBuild+=@('/r:System.Xml.dll','/r:System.Xml.Linq.dll','/r:System.Drawing.dll','/r:System.Windows.Forms.dll')
   $argsBuild+=@('Theme.cs','Transport.cs','Device.cs','DpiMonitor.cs','Profiles.cs','Sequences.cs','Binding.cs','App.cs',
-     'FocusWatcher.cs','SwitchOptions.cs','AppRulesDialog.cs','SwitchEngine.cs','ProfileHost.cs')
+     'FocusWatcher.cs','SwitchOptions.cs','AppRulesDialog.cs','SwitchEngine.cs','Session.cs','ProfileHost.cs')
   & "$net\csc.exe" @argsBuild
   if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
 } finally { Pop-Location }
