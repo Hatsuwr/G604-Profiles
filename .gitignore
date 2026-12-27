@@ -1,0 +1,10 @@
+*.exe
+*.pdb
+*.g604
+Apps.xml
+*.tmp
+/tests/
+/bin/
+/obj/
+/*.png
+.vs/
