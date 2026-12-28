@@ -1,12 +1,14 @@
 using System;
 using System.Linq;
+using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 namespace G604 {
 internal delegate byte[] Exchange(byte index, byte op, params byte[] parameters);
 internal sealed class Device {
     readonly Exchange ask;
-    readonly byte info, profile, rate, battery;
+    readonly byte info, profile, rate;
+    byte battery;
     readonly string unit;
     readonly string version;
     public Device(Exchange handler) {
@@ -18,7 +20,7 @@ internal sealed class Device {
         profile=Lookup(0x8100);
         var caps=ask(profile,0);
         Guard(caps.Take(10).SequenceEqual(new byte[]{1,3,1,5,1,16,16,0,255,10}),"Unexpected G604 profile memory format.");
-        rate=Lookup(0x8060);battery=Lookup(0x1000);
+        rate=Lookup(0x8060);
     }
     static void Guard(bool ok,string why){ ImageData.Check(ok,why); }
     string Firmware(byte[] id){
@@ -96,11 +98,12 @@ internal sealed class Device {
             if(!ImageData.Macro(b))continue;
             int page=ImageData.Page(b),offset=ImageData.Word(b,2);
             Guard(b[0]==0 && page>=6 && page<16 && offset<255,"Invalid or unsupported onboard macro pointer.");
-            if(pages[page]==null){
-                if(!stillWanted())return 0;
-                pages[page]=Sector(page);
-            }
-            Guard(ImageData.Code(pages[page],offset)!=null,"Automatic switching requires a recognized onboard key sequence.");
+            byte[] code=MacroBank.Read(b,p=>{
+                if(!stillWanted())return null;
+                return pages[p]??(pages[p]=Sector(p));
+            });
+            if(!stillWanted())return 0;
+            Guard(code!=null,"Automatic switching requires a recognized onboard key sequence.");
         }
         if(!stillWanted())return 0;
         Guard(Firmware(Identify())==version && Lookup(0x8100)==profile,"The mouse or firmware changed during automatic switching.");
@@ -149,6 +152,9 @@ internal sealed class Device {
         };
     }
     public ImageData Read() {
+        // Only a full read needs the battery feature. Cache its index for this
+        // connection, but take a fresh charge reading on every full read.
+        if(battery==0)battery=Lookup(0x1000);
         var x=new ImageData{Unit=unit,Firmware=version,S=new byte[16][],Mode=Mode()};
         x.Current=x.Mode==1? Selected():0;
         for(int i=0;i<16;i++)x.S[i]=Sector(i);
@@ -178,7 +184,11 @@ internal sealed class Device {
         Guard(Sector(n).SequenceEqual(expected.S[n]),"This profile has changed. Refresh the mouse.");
         ImageData.Clicks(expected.S[n]);
         Guard(expected.S[n][0]==1,"Save the profile at 1,000 Hz before using it.");
-        var refs=Enumerable.Range(0,32).Select(j=>ImageData.Button(expected.S[n],j)).Where(ImageData.Macro).Select(ImageData.Page).Distinct();
+        var refs=new HashSet<int>();
+        foreach(var b in Enumerable.Range(0,32).Select(j=>ImageData.Button(expected.S[n],j)).Where(ImageData.Macro)){
+            refs.Add(ImageData.Page(b));
+            MacroBank.Read(b,p=>expected.S[p],refs);
+        }
         foreach(int page in refs)
             Guard(page>=6 && page<16 && Sector(page).SequenceEqual(expected.S[page]),"A stored sequence changed. Refresh the mouse.");
         SameMode(expected);
@@ -218,7 +228,19 @@ internal sealed class Device {
         var dir=expected.S[0].ToArray(); dir[4*n-2]=plan.S[0][4*n-2];ImageData.Seal(dir);
         Guard(dir.SequenceEqual(plan.S[0]) && (expected.Current!=n || plan.Enabled(n)),"Cannot change this slot's availability.");
         int[] extra=Enumerable.Range(1,15).Where(i=>i!=n&&!expected.S[i].SequenceEqual(plan.S[i])).ToArray();
-        Guard(extra.Length==0 || (extra.Length==1 && extra[0]==expected.FreePage()),"Undo the draft and check sequence storage.");
+        if(extra.Length!=0){
+            var allowed=new HashSet<int>(expected.FreePages());
+            var staged=new HashSet<int>();
+            foreach(var b in Enumerable.Range(0,32).Select(j=>ImageData.Button(plan.S[n],j)).Where(ImageData.Macro)){
+                var pages=new HashSet<int>();
+                var code=MacroBank.Read(b,p=>plan.S[p],pages);
+                if(!pages.Overlaps(extra))continue;
+                Guard(code!=null && pages.IsSubsetOf(allowed),"Invalid sequence dependency in the proposed save.");
+                staged.UnionWith(pages);
+            }
+            Guard(extra.All(p=>allowed.Contains(p)&&staged.Contains(p)&&ImageData.Crc(plan.S[p],253)==ImageData.Word(plan.S[p],253)),
+                  "Undo the draft and check sequence storage.");
+        }
         var fresh=Read();
         Guard(fresh.Same(expected),"The mouse or its profiles changed. Refresh to load the current settings before saving.");
         if(plan.Same(expected))return fresh;
@@ -227,6 +249,10 @@ internal sealed class Device {
         try {
             SameMode(fresh);
             foreach(int page in extra)Put(page,fresh,plan.S[page]);
+            // Before changing the profile pointer, recheck earlier sectors
+            // that could have changed while a later sector was being written.
+            for(int i=0;i<extra.Length-1;i++)
+                Guard(Sector(extra[i]).SequenceEqual(plan.S[extra[i]]),"Sequence data changed during save.");
             Put(n,fresh,plan.S[n]);
             Put(0,fresh,plan.S[0]);
             // Reselecting resets the live DPI step. The UTF-16 name and CRC do not need a reload.

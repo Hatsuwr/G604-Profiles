@@ -10,9 +10,9 @@ using Command=G604.Session.Command;
 
 [assembly: AssemblyTitle("G604 Profiles")]
 [assembly: AssemblyProduct("G604 Profiles")]
-[assembly: AssemblyVersion("0.9.3.0")]
-[assembly: AssemblyFileVersion("0.9.3.0")]
-[assembly: AssemblyInformationalVersion("0.9.3-preview")]
+[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyInformationalVersion("1.0.0")]
 
 namespace G604 {
 internal sealed class ProfileHost : IDisposable {
@@ -104,11 +104,13 @@ internal sealed class ProfileHost : IDisposable {
         }
         if(engine==null)return;
         paused=!paused;issue=null;
+        watcher.Paused=paused;
         engine.Hold(paused);
         if(!paused)watcher.Refresh();
         UpdateUi();
     }
     void OnSwitch(int slot,string error){
+        if(issue==error)return;
         issue=error;
         UpdateUi();
     }

@@ -61,36 +61,30 @@ internal sealed class ImageData {
     public bool Same(ImageData b){
         return Unit==b.Unit && Firmware==b.Firmware && Mode==b.Mode && Current==b.Current && Enumerable.Range(0,16).All(i=>S[i].SequenceEqual(b.S[i]));
     }
-    public static byte[] Code(byte[] s,int off) {
-        if(off<0||off>=255)return null;
-        for(int i=off;i<s.Length && i-off<200;i+=3) {
-            if(s[i]==255) {var v=Slice(s,off,i-off+1); return Sequences.Valid(v)?v:null;}
-            if(s[i]!=0x40 && s[i]!=0x43 && s[i]!=0x44)break;
-        }
-        return null;
-    }
     public byte[] Sequence(byte[] b) {
-        if(b[0]!=0 || b[1]<6 || b[1]>=16)return null;
-        return Code(S[b[1]],Word(b,2));
+        return MacroBank.Read(b,p=>S[p]);
     }
-
-    // Never change sectors in use. Do not overwrite G HUB's first macro sector.
-    public int FreePage(){
+    // Follow references even from disabled slots and the inactive G-Shift layer.
+    internal int[] FreePages(){
         var used=new HashSet<int>(); bool foreign=false;
         for(int i=1;i<=5;i++)for(int j=0;j<32;j++){
             var b=Button(S[i],j);
-            if(Macro(b)){used.Add(Page(b)); if(Sequence(b)==null)foreign=true;}
+            if(!Macro(b))continue;
+            used.Add(Page(b));
+            if(MacroBank.Read(b,p=>S[p],used)==null)foreign=true;
         }
-        for(int p=7;p<16;p++) if(!used.Contains(p) && S[p].All(x=>x==255))return p;
-        if(!foreign)for(int p=7;p<16;p++){
+        var empty=new List<int>();var reusable=new List<int>();
+        for(int p=7;p<16;p++){
             if(used.Contains(p))continue;
-            int off=0;
-            while(off<253 && S[p][off]!=255) {
-                var code=Code(S[p],off); if(code==null)break; off+=code.Length;
-            }
-            if(off>0 && off<=253 && S[p].Skip(off).All(x=>x==255))return p;
+            if(S[p].All(x=>x==255))empty.Add(p);
+            else if(!foreign && MacroBank.Reusable(S[p]))reusable.Add(p);
         }
-        throw new InvalidDataException("No free sequence storage was found. Other slots and unknown macro data have been protected.");
+        return empty.Concat(reusable).ToArray();
+    }
+    public int FreePage(){
+        var free=FreePages();
+        Check(free.Length!=0,MacroBank.NoSpace);
+        return free[0];
     }
     public string Backup(string folder,string tag) {
         Verify();
@@ -119,6 +113,114 @@ internal sealed class ImageData {
             x.S=Enumerable.Range(0,16).Select(i=>r.ReadBytes(255)).ToArray();
             Check(r.BaseStream.Position==d.Length-2,"Incorrect backup size."); x.Verify(); return x;
         }
+    }
+}
+
+// G604 macro format 1. Raw commands live only in unreferenced sectors until
+// the complete chain is verified and the profile's pointers are committed.
+internal sealed class MacroBank {
+    internal const int Payload=253, MaxCodeBytes=10*Payload;
+    internal const string NoSpace="Not enough free sequence storage. Shorten a sequence or remove unused assignments and save first.";
+    const int Jump=0x60, End=0xff, JumpSize=5;
+    readonly int[] available;
+    readonly Dictionary<string,byte[]> locations=new Dictionary<string,byte[]>();
+    readonly Dictionary<int,byte[]> output=new Dictionary<int,byte[]>();
+    int index=-1, at=0;
+    int Remaining { get { return index<0?0:Payload-at; } }
+    internal MacroBank(int[] pages){available=pages;}
+
+    // The high bits encode command length. Never interpret a delay operand
+    // (including FF or 60) as an instruction.
+    static int Size(byte op){return op<32?1:op<64?2:op<96?3:op<128?5:0;}
+    internal static byte[] Read(byte[] binding,Func<int,byte[]> read,ISet<int> used=null){
+        if(binding[0]!=0)return null;
+        int page=binding[1], offset=ImageData.Word(binding,2), visited=0;
+        var code=new List<byte>();
+        bool intact=true;
+        while(page>=6 && page<16 && offset<Payload && (visited&(1<<page))==0){
+            visited|=1<<page;
+            if(used!=null)used.Add(page);
+            var data=read(page);
+            if(data==null||data.Length!=255)return null;
+            // Some G HUB and earlier editor pages use erased trailer bytes.
+            // Still walk a damaged page to protect any continuations it names.
+            int trailer=ImageData.Word(data,Payload);
+            if(trailer!=65535 && trailer!=ImageData.Crc(data,Payload))intact=false;
+            while(true){
+                if(offset>=Payload)return null;
+                byte op=data[offset];
+                if(op==End){
+                    code.Add(op);
+                    var bytes=code.ToArray();
+                    return intact && Sequences.Valid(bytes)?bytes:null;
+                }
+                int size=Size(op);
+                if(size==0 || offset+size>Payload)return null;
+                if(op==Jump){
+                    if(data[offset+1]!=0)return null;
+                    page=data[offset+2];offset=ImageData.Word(data,offset+3);
+                    break;
+                }
+                for(int j=0;j<size;j++)code.Add(data[offset++]);
+            }
+        }
+        return null;
+    }
+
+    // Older builds left erased trailers on complete single-page sequences.
+    // New pages also carry a checksum so unreferenced continuation fragments
+    // can be recycled without following a stale jump into another slot.
+    internal static bool Reusable(byte[] data){
+        bool sealedPage=ImageData.Crc(data,Payload)==ImageData.Word(data,Payload);
+        if(!sealedPage && ImageData.Word(data,Payload)!=65535)return false;
+        int pos=0;
+        while(pos<Payload && data[pos]!=End){
+            int start=pos;
+            while(pos<Payload && data[pos]!=End){
+                byte op=data[pos];
+                if(op==Jump){
+                    return sealedPage && pos+JumpSize<=Payload && data[pos+1]==0 &&
+                        data[pos+2]>=7 && data[pos+2]<16 && ImageData.Word(data,pos+3)==0 &&
+                        data.Skip(pos+JumpSize).Take(Payload-pos-JumpSize).All(x=>x==255);
+                }
+                if(op!=0x40 && op!=0x43 && op!=0x44 && op!=1 && op!=2)return false;
+                pos+=Size(op);
+            }
+            if(pos>=Payload)return false;
+            pos++;
+            if(!sealedPage && !Sequences.Valid(ImageData.Slice(data,start,pos-start)))return false;
+        }
+        return pos>0 && data.Skip(pos).Take(Payload-pos).All(x=>x==255);
+    }
+
+    void Open(){
+        if(++index>=available.Length)throw new InvalidDataException(NoSpace);
+        output.Add(available[index],Enumerable.Repeat((byte)255,255).ToArray());
+        at=0;
+    }
+    internal byte[] Place(byte[] code){
+        string key=Convert.ToBase64String(code);
+        byte[] existing;
+        if(locations.TryGetValue(key,out existing))return existing;
+        // Start a chain only when a command and its continuation both fit.
+        if(Remaining<Math.Min(code.Length,3+JumpSize))Open();
+        var pointer=new byte[]{0,(byte)available[index],0,(byte)at};
+        for(int i=0;i<code.Length;){
+            int size=code[i]==End?1:Size(code[i]);
+            ImageData.Check(size>0 && i+size<=code.Length,"Invalid sequence instruction.");
+            if(code.Length-i>Remaining && size+JumpSize>Remaining){
+                var from=output[available[index]];int end=at;
+                Open();
+                new byte[]{Jump,0,(byte)available[index],0,0}.CopyTo(from,end);
+            }
+            Array.Copy(code,i,output[available[index]],at,size);
+            at+=size;i+=size;
+        }
+        locations.Add(key,pointer);
+        return pointer;
+    }
+    internal void Commit(ImageData target){
+        foreach(var kv in output){ImageData.Seal(kv.Value);target.S[kv.Key]=kv.Value;}
     }
 }
 
@@ -151,6 +253,64 @@ internal sealed class Draft {
         P=p;Extra=seq;
     }
 
+    // Try to keep a slot together. If space is tight, leave unchanged
+    // sequences at their existing addresses and stage just the changed ones.
+    void Pack(ImageData live,byte[] p,ImageData next,int[] free){
+        var changed=new Dictionary<int,byte[]>();
+        foreach(var item in Extra){
+            ImageData.Check(item.Key>=0 && item.Key<32 && Sequences.Valid(item.Value),"Invalid key sequence.");
+            var original=ImageData.Button(live.S[Number],item.Key);
+            var previous=live.Sequence(original);
+            if(previous!=null && previous.SequenceEqual(item.Value))Array.Copy(original,0,p,32+4*item.Key,4);
+            else changed.Add(item.Key,item.Value);
+        }
+        if(changed.Count==0)return;
+        var all=new Dictionary<int,byte[]>(changed);
+        // A restore can introduce pointers to otherwise free pages if their
+        // contents still match the backup. Keep those pages out of both plans.
+        var preserved=new HashSet<int>();
+        for(int i=0;i<32;i++){
+            if(changed.ContainsKey(i))continue;
+            var binding=ImageData.Button(p,i);
+            if(!ImageData.Macro(binding))continue;
+            preserved.Add(ImageData.Page(binding));
+            var old=MacroBank.Read(binding,k=>live.S[k],preserved);
+            if(old!=null)all.Add(i,old);
+        }
+        free=free.Where(page=>!preserved.Contains(page)).ToArray();
+        var targets=new Dictionary<int,byte[]>();
+        var bank=new MacroBank(free);
+        try{
+            foreach(int i in all.Keys.OrderBy(i=>i))targets[i]=bank.Place(all[i]);
+        }catch(InvalidDataException){
+            if(all.Count==changed.Count)throw;
+            bank=new MacroBank(free);targets.Clear();
+            foreach(int i in changed.Keys.OrderBy(i=>i))targets[i]=bank.Place(changed[i]);
+        }
+        if(next==null)return; // the assignment editor only needs a capacity check
+        bank.Commit(next);
+        foreach(var item in targets)item.Value.CopyTo(p,32+4*item.Key);
+        foreach(var item in all){
+            var check=next.Sequence(ImageData.Button(p,item.Key));
+            ImageData.Check(check!=null && check.SequenceEqual(item.Value),"Sequence readback failed during planning.");
+        }
+    }
+    internal Func<byte[],string> CheckSpace(ImageData live,int input){
+        Draft test=null;
+        int[] free=null;
+        return code=>{
+            try{
+                if(test==null){
+                    free=live.FreePages();
+                    test=new Draft(live,Number){Extra=new Dictionary<int,byte[]>(Extra)};
+                }
+                test.Extra[input]=code;
+                test.Pack(live,P.ToArray(),null,free);
+                return null;
+            }catch(InvalidDataException ex){return ex.Message;}
+        };
+    }
+
     public ImageData Plan(ImageData live) {
         var next=live.Copy();
         var p=P.ToArray();
@@ -158,32 +318,7 @@ internal sealed class Draft {
         int n=Number;
         ImageData.Check(Enabled || live.Current!=n,"Activate a different slot before disabling this one.");
         next.S[0][4*n-2]=(byte)(Enabled?1:0); ImageData.Seal(next.S[0]);
-        bool sequenceChanged=false;
-        foreach(var item in Extra){
-            ImageData.Check(item.Key>=0 && item.Key<32 && item.Value!=null && Sequences.Valid(item.Value),"Invalid key sequence.");
-            var original=ImageData.Button(live.S[n],item.Key);
-            var previous=live.Sequence(original);
-            if(previous!=null && previous.SequenceEqual(item.Value))Array.Copy(original,0,p,32+4*item.Key,4);
-            else sequenceChanged=true;
-        }
-        if(sequenceChanged){
-            int page=live.FreePage(),pos=0;
-            var bank=Enumerable.Repeat((byte)255,255).ToArray();
-            var offsets=new Dictionary<string,int>();
-            for(int i=0;i<32;i++){
-                byte[] code;
-                if(!Extra.TryGetValue(i,out code))code=live.Sequence(ImageData.Button(p,i));
-                if(code==null)continue;
-                ImageData.Check(Sequences.Valid(code),"Invalid key sequence.");
-                string k=Convert.ToBase64String(code); int off;
-                if(!offsets.TryGetValue(k,out off)){
-                    ImageData.Check(pos+code.Length<=253,"These key sequences need more than 253 bytes. Shorten the sequences and try again.");
-                    off=pos; offsets.Add(k,pos); Array.Copy(code,0,bank,pos,code.Length); pos+=code.Length;
-                }
-                Array.Copy(new byte[]{0,(byte)page,0,(byte)off},0,p,32+4*i,4);
-            }
-            next.S[page]=bank;
-        }
+        if(Extra.Count!=0)Pack(live,p,next,live.FreePages());
         ImageData.Seal(p); next.S[n]=p; ImageData.Clicks(p); next.Verify();
         return next;
     }

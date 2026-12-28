@@ -20,6 +20,10 @@ internal sealed class FocusWatcher : IDisposable {
     [ThreadStatic] static Dictionary<IntPtr,FocusWatcher> watchers;
     readonly Dispatcher dispatcher;
     readonly uint ownPid, session;
+    // Only Report on the dispatcher uses these buffers. Resolve each event
+    // afresh since Windows can reuse process IDs.
+    readonly StringBuilder windowClass=new StringBuilder(256),exePath=new StringBuilder(512);
+    internal bool Paused{get;set;}
     Action<string> changed;
     IntPtr hook;
     int stopped;
@@ -68,7 +72,7 @@ internal sealed class FocusWatcher : IDisposable {
         watcher.Queue(window);
     }
     void Queue(IntPtr expected) {
-        if(Stopped)return;
+        if(Stopped||Paused)return;
         try {dispatcher.BeginInvoke(DispatcherPriority.Normal,new Action(delegate{Report(expected);}));}
         catch(InvalidOperationException) { } // Dispatcher shutdown race.
     }
@@ -89,11 +93,11 @@ internal sealed class FocusWatcher : IDisposable {
         "MultitaskingViewFrame","TaskSwitcherWnd","TaskListThumbnailWnd","XamlExplorerHostIslandWindow",
         "Shell_InputSwitchTopLevelWindow","#32768","tooltips_class32","SysShadow"
     };
-    static string ProcessPath(uint pid) {
+    string ProcessPath(uint pid) {
         using(var process=OpenProcess(QueryLimitedInformation,false,pid)) {
             if(process.IsInvalid)return null;
-            int length=512;
-            var name=new StringBuilder(length);
+            var name=exePath.Clear();
+            int length=name.Capacity;
             if(!QueryFullProcessImageNameW(process,0,name,ref length)) {
                 if(Marshal.GetLastWin32Error()!=InsufficientBuffer)return null;
                 length=32768;
@@ -104,7 +108,7 @@ internal sealed class FocusWatcher : IDisposable {
         }
     }
     void Report(IntPtr expected) {
-        if(Stopped)return;
+        if(Stopped||Paused)return;
         IntPtr window=GetForegroundWindow();
         if(window==IntPtr.Zero || (expected!=IntPtr.Zero && window!=expected) ||
            !IsWindowVisible(window) || IsIconic(window))return;
@@ -114,7 +118,7 @@ internal sealed class FocusWatcher : IDisposable {
         // All editor-owned windows, including modal dialogs, should leave
         // the manually selected slot alone.
         if(Session.IsEditor(pid)){if(editorActive!=null)editorActive();return;}
-        var name=new StringBuilder(256);
+        var name=windowClass.Clear();
         if(GetClassNameW(window,name,name.Capacity)==0)return;
         string cls=name.ToString();
         if(TransientClasses.Contains(cls))return;

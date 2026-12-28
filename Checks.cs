@@ -47,6 +47,252 @@ internal class Checks {
         foreach(var item in Controls<T>(child))yield return item;
     }
  }
+ static void ModifierTests(Editor ed,ImageData original){
+    string[] names={"Left Ctrl","Left Shift","Left Alt","Left Win","Right Ctrl","Right Shift","Right Alt","Right Win"};
+    var leftShift=new byte[]{128,2,0,0xe1};
+    var sample=original.Copy();
+    foreach(int j in new[]{4,7,20,23})leftShift.CopyTo(sample.S[1],32+j*4);
+    ImageData.Seal(sample.S[1]);ed.Display(sample,1);
+    var g5=((Button)ed.W.FindName("Map5")).Tag;
+    foreach(string layer in new[]{"Standard","Gshift"}){
+        Click(ed,layer);
+        foreach(int n in new[]{5,8}){
+            var button=(Button)((Button)ed.W.FindName("Map"+n)).Tag;
+            Check(((TextBlock)button.Content).Text=="Left Shift","issue #1 label "+n);
+        }
+    }
+    Check(ed.Plan().Same(sample),"Viewing modifier keys changed their encoding");
+    Check(g5==((Button)ed.W.FindName("Map5")).Tag,"Rebuilt assignment row on layer change");
+    for(int i=0;i<8;i++){
+        var direct=new byte[]{128,2,0,(byte)(0xe0+i)};
+        var mask=new byte[]{128,2,(byte)(1<<i),0};
+        Check(BindingPicker.Describe(direct)==names[i],"Modifier label "+i);
+        var picker=new BindingPicker.Picker(null,"G5",direct,null);
+        var boxes=Controls<ComboBox>(picker).ToArray();
+        var accept=Controls<Button>(picker).Single(b=>Object.Equals(b.Content,"Apply to draft"));
+        Check((string)boxes[0].SelectedItem=="Modifier key"&&boxes[1].SelectedItem.ToString()==names[i],"Wrong key selected");
+        Check(!accept.IsEnabled&&picker.Proposed().SequenceEqual(direct),"Direct usage changed on open");
+        if(i==1)RenderPicker(picker,"modifier-key.png");
+        boxes[1].SelectedIndex=(i+1)%8;
+        Check(accept.IsEnabled&&picker.Proposed().SequenceEqual(new byte[]{128,2,0,(byte)(0xe0+(i+1)%8)}),"Direct key edit");
+        picker.Close();
+        picker=new BindingPicker.Picker(null,"G8",mask,null);
+        var ticks=Controls<CheckBox>(picker).ToArray();
+        var hint=Controls<TextBlock>(picker).Single(t=>t.Name=="AssignmentGuidance");
+        Check(hint.Visibility==Visibility.Collapsed&&hint.Text.Length==0,"Shortcut hint still occupies space");
+        Check(ticks.Length==8&&ticks[i].IsChecked==true&&picker.Proposed().SequenceEqual(mask),"Modifier flags changed on open");
+        if(i==1)RenderPicker(picker,"modifier-flags.png");
+        ticks[(i+1)%8].IsChecked=true;
+        Check(picker.Proposed()[2]==(mask[2]|(1<<((i+1)%8))),"Modifier combination");
+        Controls<ComboBox>(picker).First().SelectedItem="Modifier key";
+        Check(hint.Visibility==Visibility.Visible&&hint.Text.Length>0,"Missing modifier guidance after changing category");
+        Controls<ComboBox>(picker).Last().SelectedIndex=i;
+        Check(picker.Proposed().SequenceEqual(direct),"Flag leaked into direct assignment");
+        picker.Close();
+    }
+    foreach(byte[] raw in new[]{new byte[]{128,2,0,0xe8},new byte[]{128,2,1,0xe1}}){
+        var picker=new BindingPicker.Picker(null,"G8",raw,null);
+        Check(picker.Proposed().SequenceEqual(raw)&&
+              (string)Controls<ComboBox>(picker).First().SelectedItem=="Keep current assignment","Lost an unsupported assignment");
+        picker.Close();
+    }
+    Check(BindingPicker.Describe(new byte[]{128,2,1,12})=="Ctrl + I"&&
+          BindingPicker.Describe(new byte[]{128,2,32,4})=="Right Shift + A"&&
+          BindingPicker.Describe(new byte[]{128,2,2,0xe1})=="Left Shift"&&
+          BindingPicker.Describe(new byte[]{128,2,1,0xe1})=="Ctrl + Left Shift"&&
+          BindingPicker.Describe(new byte[]{144,11,0,0})=="G-Shift"&&
+          BindingPicker.Describe(new byte[]{144,7,0,0})=="DPI Shift","Other key types changed");
+    ed.Display(original,1);
+    Check(g5==((Button)ed.W.FindName("Map5")).Tag&&ed.Plan().Same(original),"Stale editor controls");
+    Console.WriteLine("Issue #1, both layers, all eight standalone keys, all modifier flags and preservation passed.");
+ }
+ static void SequenceTests(Editor ed,ImageData original){
+    var g5=ImageData.Button(original.S[1],4);
+    var unknown=new byte[]{0,6,0,5};
+    var picker=new BindingPicker.Picker(null,"G5",unknown,g5);
+    var type=Controls<ComboBox>(picker).First();
+    Check(type.Items.Count==11&&type.Items.Contains("Key sequence")&&picker.Selection()==null,"Missing assignment options");
+    // Lay out the actual category popup, including both optional entries.
+    picker.ShowActivated=false;picker.Opacity=0;
+    picker.Show();picker.UpdateLayout();
+    var popup=(System.Windows.Controls.Primitives.Popup)type.Template.FindName("PART_Popup",type);
+    var border=(Border)popup.Child;border.Opacity=0;
+    type.IsDropDownOpen=true;Pump(90);
+    var list=(ScrollViewer)border.Child;
+    Check(popup.IsOpen&&list.ActualHeight>0&&list.ScrollableHeight==0&&list.ComputedVerticalScrollBarVisibility!=Visibility.Visible,
+          "Category list needs scrolling");
+    type.IsDropDownOpen=false;
+    type.SelectedItem="Key sequence";
+    Check(picker.Selection()==null,"Accepted empty sequence");
+    Check(Controls<Sequences.TapEditor>(picker).Single().Message=="","Unexpected empty sequence prompt");
+    var keys=Controls<TextBox>(picker).First();
+    keys.Text="F3, 4, Enter";
+    var fields=Controls<TextBox>(picker).Skip(2).ToArray();
+    Check(fields.Length==6&&fields[5].Visibility==Visibility.Hidden,"Timing row count or trailing gap");
+    fields[0].Text="25";fields[1].Text="100";fields[2].Text="50";fields[3].Text="350";fields[4].Text="75";
+    byte[] expected={67,0,60,64,0,25,68,0,60,64,0,100,67,0,33,64,0,50,68,0,33,64,1,94,67,0,40,64,0,75,68,0,40,255};
+    Check(picker.Selection().Code.SequenceEqual(expected),"Wrong waits or key order");
+    type.SelectedItem="Keep current assignment";
+    Check(picker.Selection()==null&&picker.Proposed().SequenceEqual(unknown),"Lost unknown macro");
+    type.SelectedItem="Key sequence";
+    Check(picker.Selection().Code.SequenceEqual(expected),"Lost timings when switching categories");
+    keys.Text=String.Join(", ",Enumerable.Repeat("F1",16));
+    Pump(60);
+    var timings=Controls<Sequences.TapEditor>(picker).Single();
+    var scroll=Controls<ScrollViewer>(timings).Single(v=>v.Content is StackPanel);
+    Check(scroll.ScrollableHeight>0,"Missing long sequence steps");
+    scroll.ScrollToEnd();Pump(60);
+    var last=Controls<TextBox>(timings).Skip(2).ElementAt(30);
+    double y=last.TranslatePoint(new Point(0,0),scroll).Y;
+    Check(y>=0&&y+last.ActualHeight<=scroll.ActualHeight+1,"Cannot reach last hold");
+    last.Text="767";Check(Sequences.Valid(picker.Selection().Code),"Last step not editable");
+    picker.Close();
+    picker=new BindingPicker.Picker(null,"G5",g5,g5,expected);
+    type=Controls<ComboBox>(picker).First();
+    Check((string)type.SelectedItem=="Key sequence"&&picker.Selection()==null,"Sequence changed on open");
+    RenderPicker(picker,"key-sequence.png");
+    keys=Controls<TextBox>(picker).First();
+    fields=Controls<TextBox>(picker).Skip(2).ToArray();
+    Check(fields[1].Text=="100"&&fields[3].Text=="350","Prior timing lost");
+    foreach(string bad in new[]{"-1","2147483647","3.5","", "999999999999"}){fields[1].Text=bad;Check(picker.Selection()==null,"Invalid gap "+bad);}
+    fields[1].Text="0";fields[3].Text="1000";fields[4].Text="255";
+    Check(Sequences.Valid(picker.Selection().Code),"Timing boundary");
+    var copy=Controls<Button>(picker).Single(b=>Object.Equals(b.Content,"Apply first row to all"));
+    copy.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,copy));
+    Check(fields[4].Text=="25"&&fields[3].Text=="0","Uniform timing shortcut");
+    keys.Text="F3, 4, Ctrl+T+Z";
+    Check(picker.Selection()==null,"Bad shortcut accepted");
+    keys.Text="Ctrl+Shift+T, Right Alt+E";
+    byte[] chord={67,3,23,64,0,25,68,3,23,67,64,8,64,0,25,68,64,8,255};
+    Check(picker.Selection().Code.SequenceEqual(chord)&&Sequences.Valid(chord),"Compact modifier flags");
+    keys.Text="Control+A, Shift+A, A";
+    var testKeys=picker.Selection().Code;
+    Check(Sequences.Describe(testKeys)=="Ctrl+A → Shift+A → a"&&testKeys[1]==1&&testKeys[10]==2&&
+          testKeys[19]==0,"Modifiers must apply only to their own step");
+    keys.Text="Ctrl+A, Shift+A, a";
+    Check(testKeys.SequenceEqual(picker.Selection().Code),"Changing display case altered the key codes");
+    var mixed=new BindingPicker.Picker(null,"G5",g5,g5,testKeys);
+    Check(Controls<TextBox>(mixed).First().Text=="Ctrl+A, Shift+A, a"&&mixed.Selection()==null,
+          "Reopening a sequence changed the case or staged an edit");
+    Check(Controls<TextBlock>(mixed).Any(t=>t.Text=="a")&&Controls<TextBlock>(mixed).Any(t=>t.Text=="Shift+A"),
+          "Wrong case in timing rows");
+    RenderPicker(mixed,"sequence-case.png");
+    mixed.Close();
+    keys.Text="Left Control, Right Control+Shift+B";
+    Check(Sequences.Describe(picker.Selection().Code)=="Ctrl → Shift+Right Ctrl+B","Control aliases");
+    keys.Text="Ctrl+Control+A";
+    Check(picker.Selection()==null,"Accepted duplicate modifier");
+    var legacy=new byte[]{67,2,225,67,1,224,67,0,23,64,0,25,68,0,23,68,1,224,68,2,225,255};
+    var prior=new BindingPicker.Picker(null,"G5",g5,g5,legacy);
+    Check(prior.Selection()==null&&Controls<TextBox>(prior).First().Text=="Ctrl+Shift+T","Legacy chord changed on open");
+    Controls<TextBox>(prior).First().Text="Ctrl+Shift+R";
+    Check(prior.Selection().Code.SequenceEqual(new byte[]{67,3,21,64,0,25,68,3,21,255}),"Legacy edit");
+    prior.Close();
+    keys.Text=String.Join(", ",Enumerable.Repeat("Backspace",41));
+    Check(Sequences.Valid(picker.Selection().Code)&&keys.Text.Length>300,"Long pasted text cut off");
+    keys.Text=String.Join(", ",Enumerable.Repeat("F1",17));
+    Check(Sequences.Valid(picker.Selection().Code),"Former step ceiling");
+    fields[0].Text="1001";fields[1].Text="65537";
+    var longDelay=picker.Selection().Code;
+    Check(longDelay.Skip(3).Take(3).SequenceEqual(new byte[]{64,3,233})&&
+          longDelay.Skip(9).Take(6).SequenceEqual(new byte[]{64,255,255,64,0,2}),"Delay encoding");
+    var reopened=new BindingPicker.Picker(null,"G5",g5,g5,longDelay);
+    Check(reopened.Selection()==null&&Controls<TextBox>(reopened).ElementAt(3).Text=="65537","Chained delay changed");
+    reopened.Close();
+    RenderPicker(picker,"sequence-long.png");
+    keys.Text="Ctrl+C, Tab";
+    var playback=Controls<ComboBox>(picker).Last();
+    var release=Controls<TextBox>(picker).Skip(1).First();
+    playback.SelectedItem="On press and release";
+    Check(picker.Selection()==null,"Missing release action accepted");
+    release.Text="Ctrl+V";
+    fields[0].Text="50";fields[1].Text="1250";
+    var split=picker.Selection().Code;
+    Check(Sequences.Valid(split)&&split[21]==1,"Missing release instruction");
+    reopened=new BindingPicker.Picker(null,"G5",g5,g5,split);
+    Check(reopened.Selection()==null&&Controls<ComboBox>(reopened).Last().SelectedIndex==2&&
+          Controls<TextBox>(reopened).ElementAt(1).Text=="Ctrl+V","Press and release readback");
+    reopened.Close();
+    RenderPicker(picker,"sequence-release.png");
+    playback.SelectedItem="Repeat while held";
+    keys.Text="F8";
+    fields[0].Text="0";fields[1].Text="0";
+    Check(picker.Selection()==null,"Unpaced repeat accepted");
+    fields[0].Text="25";fields[1].Text="1500";
+    var repeat=picker.Selection().Code;
+    Check(repeat.SequenceEqual(new byte[]{67,0,65,64,0,25,68,0,65,64,5,220,2,255}),"Missing repeat interval");
+    reopened=new BindingPicker.Picker(null,"G5",g5,g5,repeat);
+    Check(reopened.Selection()==null&&Controls<ComboBox>(reopened).Last().SelectedIndex==1&&
+          Controls<TextBox>(reopened).ElementAt(3).Text=="1500","Repeat readback");
+    reopened.Close();
+    RenderPicker(picker,"sequence-repeat.png");
+    playback.SelectedItem="Once";
+    Check(picker.Selection().Code.Length==10,"Hidden repeat controls leaked into one-shot");
+    playback.SelectedIndex=2;
+    Check(release.Text=="Ctrl+V","Lost release draft");
+    release.Text="Ctrl+V, Enter";
+    var upGap=Controls<TextBox>(picker).Skip(2).ElementAt(3);
+    upGap.Text="212";
+    copy.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,copy));
+    Check(upGap.Text=="212","Copied an invisible gap onto the release sequence");
+    var limited=original.Copy();
+    for(int p=8;p<16;p++)limited.S[p][0]=0xa5;
+    var capacity=new Draft(limited,1).CheckSpace(limited,4);
+    reopened=new BindingPicker.Picker(null,"G5",g5,g5,null,capacity);
+    Controls<ComboBox>(reopened).First().SelectedItem="Key sequence";
+    var text=Controls<TextBox>(reopened).First();
+    text.Text=String.Join(", ",Enumerable.Repeat("F1",21));
+    Check(reopened.Selection()!=null,"One-page sequence rejected");
+    text.Text+=", F1";
+    Check(reopened.Selection()==null&&Controls<Sequences.TapEditor>(reopened).Single().Message.Contains("storage"),
+          "Insufficient staging space not reported");
+    text.Text="F1, F2";
+    Check(reopened.Selection()!=null,"Did not recover after shortening");
+    reopened.Close();
+    Console.WriteLine("Chords, long waits, repeat interval, release events and available space passed.");
+    type.SelectedItem="Factory default";
+    Check(picker.Selection().Binding.SequenceEqual(g5),"Could not clear a staged sequence");
+    picker.Close();
+    var explicitZero=new byte[]{67,0,4,64,0,0,68,0,4,255};
+    picker=new BindingPicker.Picker(null,"G5",unknown,g5,explicitZero);
+    Check(picker.Selection()==null,"Explicit zero wait changed on open");
+    picker.Close();
+    var choose=ed.ChooseBinding;
+    Check(!Controls<Button>(ed.W).Any(b=>Object.Equals(b.Content,"•••")),"Old assignment menu still visible");
+    foreach(bool second in new[]{false,true}){
+        ed.Display(original,1);if(second)Click(ed,"Gshift");
+        int j=second?20:4;
+        ed.ChooseBinding=(owner,label,old,reset)=>new BindingPicker.Assignment(null,testKeys);
+        Click(ed,"Map5");
+        var plan=ed.Plan();
+        Check(testKeys.SequenceEqual(plan.Sequence(ImageData.Button(plan.S[1],j))),"Sequence staged on wrong layer");
+        var button=(Button)((Button)ed.W.FindName("Map5")).Tag;
+        Check(((TextBlock)button.Content).Text=="Ctrl+A → Shift+A → a","Wrong sequence case on main panel");
+        ed.ChooseBinding=(owner,label,old,reset)=>{
+            Check(old.Code.SequenceEqual(testKeys),"Missing draft");
+            var draftPicker=new BindingPicker.Picker(null,label,old.Binding,reset,old.Code);
+            Check(!Controls<Button>(draftPicker).Any(b=>Object.Equals(b.Content,"Revert input")),"Unexpected input revert");
+            draftPicker.Close();
+            return null;
+        };
+        Click(ed,"Map5");Check(ed.Plan().Same(plan)&&((Button)ed.W.FindName("Revert")).IsEnabled,
+            "Cancel should retain the draft and keep slot revert available");
+    }
+    ed.ChooseBinding=choose;ed.Display(original,1);
+    Console.WriteLine("Mixed-case sequence display, individual timings, both layers and draft preservation passed.");
+ }
+ static void RenderPicker(Window w,string file){
+    var root=(FrameworkElement)w.Content;
+    root.UpdateLayout();
+    root.InvalidateMeasure();
+    root.Measure(new Size(466,750));
+    int height=(int)Math.Ceiling(root.DesiredSize.Height);
+    root.Arrange(new Rect(0,0,466,height));root.UpdateLayout();
+    var bitmap=new RenderTargetBitmap(466,height,96,96,PixelFormats.Pbgra32);
+    bitmap.Render(root);
+    var png=new PngBitmapEncoder();png.Frames.Add(BitmapFrame.Create(bitmap));
+    using(var f=File.Create(file))png.Save(f);
+ }
  static void AppTests(Editor ed,ImageData original){
     var x=original.Copy();
     x.S[0][6]=1;ImageData.Seal(x.S[0]);x.Verify();
@@ -177,15 +423,29 @@ internal class Checks {
     var app=new Application();
     app.DispatcherUnhandledException+=(s,e)=>{Console.WriteLine(e.Exception);e.Handled=true;Environment.Exit(2);};
     var ed=new Editor();ed.Display(x,0);
-    int dpi=1600,samples=0;
-    ed.Sensor.Connect=image=>new DpiMonitor.Source(null,()=>{
+    var build=(TextBlock)ed.W.FindName("AppVersion");
+    var firmware=(TextBlock)ed.W.FindName("Version");
+    Check(build.Text=="v"+typeof(Editor).Assembly.GetName().Version.ToString(3)&&
+          build.Style==firmware.Style,"Build label or device detail style is incorrect");
+    ModifierTests(ed,x);
+    SequenceTests(ed,x);
+    int dpi=1600,samples=0,connections=0;
+    ed.Sensor.Connect=image=>{
+      Interlocked.Increment(ref connections);
+      return new DpiMonitor.Source(null,()=>{
         Interlocked.Increment(ref samples);
         int v=Volatile.Read(ref dpi);
         if(v==0)throw new IOException("Simulated receiver disconnect");
         return v;
-    });
+      });
+    };
     ed.Sensor.IntervalMs=40;
     ed.Sensor.Watch(x);WaitDpi(ed,1600);
+    for(int i=0;i<10;i++)ed.Sensor.Watch(x);
+    Check(((TextBlock)ed.W.FindName("CurrentDpi")).Text==1600.ToString("N0"),"DPI blanked on repeated visibility event");
+    Pump(90);Check(Volatile.Read(ref connections)==1,"Reconnected to the same sensor");
+    ed.Sensor.Watch(x.Copy());WaitDpi(ed,1600);
+    Check(Volatile.Read(ref connections)==2,"Did not reconnect after a new snapshot");
     Volatile.Write(ref dpi,400);WaitDpi(ed,400);
     Volatile.Write(ref dpi,1600);WaitDpi(ed,1600);
     if(((Button)ed.W.FindName("Save")).IsEnabled)throw new Exception("DPI update dirtied profile");
@@ -216,11 +476,17 @@ internal class Checks {
     Render(ed,"draft.png",930,550);
     Click(ed,"Standard");
     var boxes=(System.Windows.Controls.Primitives.UniformGrid)ed.W.FindName("Dpis");
+    var defaults=(ComboBox)ed.W.FindName("Default");
+    var entry=(ComboBoxItem)defaults.Items[2];
+    ((TextBox)boxes.Children[2]).Text="1850";
+    Pump(30);
+    Check((string)defaults.SelectionBoxItem=="1850","Collapsed default DPI still shows the previous value");
+    Check(entry==defaults.SelectedItem&&(string)entry.Content=="1850"&&ImageData.Dpis(ed.Plan().S[2])[2]==1850,"DPI choice lost its selection or value");
     ((TextBox)boxes.Children[1]).Text="835";
     try{ed.Plan();throw new Exception("Invalid DPI was accepted");}catch(InvalidDataException){}
     ed.ShowSlot(1); if(!x.Same(ed.Plan()))throw new Exception("Leaked draft");
     string called=null;
-    ed.ChooseBinding=(owner,label,old,reset)=>{called=label;return new byte[]{128,2,1,23};};
+        ed.ChooseBinding=(owner,label,old,reset)=>{called=label;return new BindingPicker.Assignment(new byte[]{128,2,1,23});};
     for(int layer=0;layer<2;layer++){
         Click(ed,layer==0?"Standard":"Gshift");
         for(int i=4;i<=9;i++){

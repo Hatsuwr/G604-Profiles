@@ -5,6 +5,7 @@ using System.Text;
 using System.Linq;
 using System.IO;
 using System.Collections.Generic;
+using Key = System.Windows.Input.Key;
 
 namespace G604 {
 internal static class MockTest {
@@ -36,6 +37,17 @@ internal static class MockTest {
     static void Seal(byte[] p){int c=Crc(p,253);p[253]=(byte)(c>>8);p[254]=(byte)c;}
     static void Name(byte[] p,string text){Array.Clear(p,160,48);Encoding.Unicode.GetBytes(text).CopyTo(p,160);Seal(p);}
     static byte[] Tap(int key){return new byte[]{67,0,(byte)key,64,0,50,68,0,(byte)key,255};}
+    static byte[] LongSequence(int key){
+        // 41 taps occupy 493 bytes. The first gap spans two delay instructions.
+        var code=new List<byte>();
+        for(int i=0;i<41;i++){
+            if(i==1)code.AddRange(new byte[]{0x40,255,255,0x40,0,2});
+            else if(i>1)code.AddRange(new byte[]{0x40,0,(byte)i});
+            var tap=Tap(key+i%3);tap[5]=(byte)(90-i);
+            code.AddRange(tap.Take(9));
+        }
+        code.Add(255);return code.ToArray();
+    }
     static string[] Files(){return Directory.Exists(folder)?Directory.GetFiles(folder,"*.g604"):new string[0];}
 
     class Mouse {
@@ -187,6 +199,23 @@ internal static class MockTest {
     static void AutoTests(){
         const string unit="54-01-02-03";
         Func<bool> wanted=()=>true;
+        Test("selection and DPI skip battery discovery, full reads refresh the charge",delegate{
+            var sensor=new Sensor();sensor.mouse.mode=1;
+            int lookups=0,charge=91;
+            var device=new Device((ix,op,p)=>{
+                if(ix==0 && op==0 && p.SequenceEqual(new byte[]{16,0}))lookups++;
+                if(ix==6 && op==0)return new byte[]{(byte)charge};
+                return sensor.Exchange(ix,op,p);
+            });
+            var expected=sensor.mouse.Open().Read();
+            sensor.Set(1600);
+            Expect(device.AutoSelect(unit,1,wanted)==1&&device.OpenDpiReader(expected)()==1600,"read-only operations");
+            Expect(lookups==0,"unneeded battery feature request");
+            Expect(device.Read().Battery==91&&lookups==1,"first battery read");
+            charge=10;
+            Expect(device.Read().Battery==10&&lookups==1,"cached stale charge or repeated feature request");
+            sensor.mouse.Clean();
+        });
         Test("active slot is read-only in both modes and rejects invalid responses",delegate{
             var m=new Mouse();var h=m.Open();
             Expect(h.ReadActiveSlot()==0,"unexpected slot in host mode");
@@ -299,6 +328,26 @@ internal static class MockTest {
             var m=new Mouse();var h=m.Open();var x=h.Read();
             var y=h.Save(x,new Draft(x,1).Plan(x),1,folder);Expect(x.Same(y)&&Files().Length==0,"not a no-op");m.Clean();
         });
+        Test("preserve standalone modifier usages and modifier flags on both layers",delegate{
+            var m=new Mouse{mode=1};var p=m.s[1];
+            // G5 and G8 both hold Left Shift in issue #1. Also cover the flags-only form.
+            byte[] usages={0xE0,0xE1,0xE2,0xE3,0xE1,0xE4,0xE5,0xE6,0xE7};
+            foreach(int layer in new[]{0,16}){
+                for(int i=0;i<usages.Length;i++)new byte[]{128,2,0,usages[i]}.CopyTo(p,32+4*(layer+3+i));
+                new byte[]{128,2,2,0}.CopyTo(p,32+4*(layer+12));
+            }
+            Seal(p);var h=m.Open();var x=h.Read();var d=new Draft(x,1);
+            var bindings=ImageData.Slice(p,32,128);
+            d.Set(4,new byte[]{128,2,0,0xE1});d.Set(16+7,new byte[]{128,2,0,0xE1});
+            Expect(h.Save(x,d.Plan(x),1,folder).Same(x),"unchanged modifier bindings caused a save");m.Clean();
+            Name(d.P,"Modifiers");h.Save(x,d.Plan(x),1,folder);
+            var y=m.Open().Read();
+            Expect(y.Label(1)=="Modifiers"&&ImageData.Slice(y.S[1],32,128).SequenceEqual(bindings),
+                   "renaming changed modifier bytes");
+            var copy=new Draft(y,2);copy.Import(y,y,1);
+            Expect(copy.Plan(y).S[2].SequenceEqual(y.S[1]),"copy changed modifier bytes");
+            VerifyOrder(m,1);VerifyBefore(x);
+        });
         Test("rename active slot without resetting its live DPI step",delegate{
             var m=new Mouse{mode=1};var h=m.Open();var x=h.Read();var d=new Draft(x,1);
             const string label="abcdefghijklmnopqrstuvwx";
@@ -307,6 +356,173 @@ internal static class MockTest {
             d=new Draft(y,1);d.P[1]=2;y=h.Save(y,d.Plan(y),1,folder);
             d=new Draft(y,1);d.Set(5,new byte[]{128,2,1,43});h.Save(y,d.Plan(y),1,folder);
             Expect(m.runtime.SequenceEqual(new[]{"select 1","select 1"}),"actual DPI or binding change not applied");VerifyOrder(m,1,1,1);
+        });
+        Test("variable holds and gaps survive copy and a timing-only edit",delegate{
+            // A, B, C with holds of 255, 0 and 1000 ms and gaps of 511 and 767 ms.
+            // An 0xff in a delay operand must not terminate the sequence.
+            byte[] code={0x43,0,4,0x40,0,255,0x44,0,4,0x40,1,255,
+                         0x43,0,5,0x44,0,5,0x40,2,255,
+                         0x43,0,6,0x40,3,232,0x44,0,6,0xff};
+            var m=new Mouse();var h=m.Open();var x=h.Read();
+            var d=new Draft(x,1);d.Extra[4]=code;
+            var saved=h.Save(x,d.Plan(x),1,folder);
+            var copy=new Draft(saved,2);copy.Import(saved,saved,1);
+            var y=h.Save(saved,copy.Plan(saved),2,folder);
+            Expect(y.Sequence(ImageData.Button(y.S[2],4)).SequenceEqual(code),"copy lost variable timing");
+            var changed=code.ToArray();changed[11]=0; // First gap is now 256 ms.
+            var edit=new Draft(y,2);edit.Extra[4]=changed;
+            h.Save(y,edit.Plan(y),2,folder);
+            var z=m.Open().Read();
+            Expect(z.Sequence(ImageData.Button(z.S[2],4)).SequenceEqual(changed),"gap edit lost on reread");
+            Expect(z.S[1].SequenceEqual(y.S[1])&&z.S[7].SequenceEqual(y.S[7])&&
+                   z.Sequence(ImageData.Button(z.S[1],4)).SequenceEqual(code),"original sequence changed");
+            VerifyOrder(m,7,1,2,8,2);
+        });
+        Test("one-shot chords, press/release and repeat while held survive save and copy",delegate{
+            var m=new Mouse();var h=m.Open();var x=h.Read();var d=new Draft(x,1);
+            // Ctrl+Shift+T releases T, Shift, Ctrl. Single-byte markers separate phases or end a repeat.
+            d.Extra[4]=new byte[]{0x43,1,0xe0,0x43,2,0xe1,0x43,0,0x17,0x40,0,50,
+                                  0x44,0,0x17,0x44,2,0xe1,0x44,1,0xe0,0xff};
+            d.Extra[5]=new byte[]{0x43,0,4,0x44,0,4,1,0x43,0,5,0x44,0,5,0xff};
+            d.Extra[20]=new byte[]{0x43,0,6,0x44,0,6,0x40,0,75,2,0xff};
+            var y=h.Save(x,d.Plan(x),1,folder);
+            var copy=new Draft(y,2);copy.Import(y,y,1);h.Save(y,copy.Plan(y),2,folder);
+            var z=m.Open().Read();
+            foreach(int slot in new[]{1,2})foreach(var item in d.Extra){
+                var code=z.Sequence(ImageData.Button(z.S[slot],item.Key));
+                Expect(code!=null&&code.SequenceEqual(item.Value),"macro changed in slot "+slot+", input "+item.Key);
+            }
+            VerifyOrder(m,7,1,2);
+        });
+        Test("recorded keys distinguish case, modifiers and numeric keypad",delegate{
+            for(int i=0;i<26;i++)
+                Expect(Sequences.CapturedName(Key.A+i,0)==((char)('a'+i)).ToString(),"plain letter "+(Key.A+i));
+            Expect(Sequences.CapturedName(Key.A,1)=="Ctrl+A","Ctrl+A");
+            Expect(Sequences.CapturedName(Key.A,2)=="Shift+A","Shift+A");
+            Expect(Sequences.CapturedName(Key.T,3)=="Ctrl+Shift+T","Ctrl+Shift+T");
+            Expect(Sequences.CapturedName(Key.None,16)=="Right Ctrl","right Ctrl tap");
+            Expect(Sequences.CapturedName(Key.E,64)=="Right Alt+E","right Alt");
+            Expect(Sequences.CapturedName(Key.OemComma,2)=="Shift+Comma","literal comma");
+            Expect(Sequences.CapturedName(Key.D0,0)=="0"&&Sequences.CapturedName(Key.NumPad0,0)=="Num0","keypad");
+            Expect(Sequences.CapturedName(Key.PageUp,0)=="PgUp"&&Sequences.CapturedName(Key.PageDown,0)=="PgDn"&&
+                   Sequences.CapturedName(Key.F24,0)=="F24"&&Sequences.CapturedName(Key.Return,0)=="Enter","named keys");
+            Expect(Sequences.CapturedName(Key.VolumeUp,0)==null,"unsupported key silently mapped");
+            for(int i=0;i<=255;i++){
+                var code=new byte[]{0x43,(byte)i,4,0x44,(byte)i,4,0xff};
+                Expect(Sequences.Describe(code)==Sequences.CapturedName(Key.A,(byte)i),"modifier flags "+i);
+            }
+        });
+        Test("compact modifier masks and standalone Ctrl survive save, copy and reopen",delegate{
+            var m=new Mouse();var h=m.Open();var x=h.Read();var d=new Draft(x,1);
+            // Modifier flags are part of the same key-down and key-up instructions.
+            d.Extra[4]=new byte[]{0x43,3,0x17,0x40,0,50,0x44,3,0x17,0xff};
+            d.Extra[5]=new byte[]{0x43,1,0,0x40,0,75,0x44,1,0,0xff};
+            d.Extra[20]=new byte[]{0x43,0x20,4,0x44,0x20,4,0xff};
+            d.Extra[21]=new byte[]{0x43,1,6,0x44,1,6,0x40,0,25,0x43,1,0x19,0x44,1,0x19,0xff};
+            d.Extra[6]=new byte[]{0x43,2,4,0x44,2,4,0x40,0,25,0x43,0,5,0x44,0,5,0xff};
+            Expect(Sequences.Describe(d.Extra[4])=="Ctrl+Shift+T","lost combined modifier flags");
+            Expect(Sequences.Describe(d.Extra[5])=="Ctrl","lost standalone Ctrl");
+            Expect(Sequences.Describe(d.Extra[20])=="Right Shift+A","lost right modifier");
+            var saved=h.Save(x,d.Plan(x),1,folder);
+            var copy=new Draft(saved,2);copy.Import(saved,saved,1);
+            h.Save(saved,copy.Plan(saved),2,folder);
+            var after=m.Open().Read();
+            foreach(int slot in new[]{1,2})foreach(var item in d.Extra){
+                var b=ImageData.Button(after.S[slot],item.Key);
+                var code=after.Sequence(b);
+                Expect(code!=null&&code.SequenceEqual(item.Value),"compact binding changed on read");
+                if(item.Key==6)Expect(Sequences.Describe(code)=="Shift+A \u2192 b","saved sequence letter case");
+                Expect(ImageData.Slice(after.S[b[1]],ImageData.Word(b,2),item.Value.Length).SequenceEqual(item.Value),
+                       "compact bytes changed in slot "+slot+", input "+item.Key);
+            }
+            VerifyOrder(m,7,1,2);
+        });
+        Test("refuse malformed chords, invalid phase boundaries and unsafe repeat modes",delegate{
+            var m=new Mouse();var x=m.Open().Read();var d=new Draft(x,1);
+            foreach(byte[] code in new[]{
+                new byte[]{0x43,1,6,0x44,0,6,0xff}, // Ctrl missing on key up
+                new byte[]{0x43,2,4,0x44,2,0,0xff}, // key missing on release
+                new byte[]{0x43,1,0,0x44,2,0,0xff}, // changed standalone modifier
+                new byte[]{0x43,0,0,0x44,0,0,0xff}, // neither modifier nor key
+                new byte[]{0x43,1,1,0x44,1,1,0xff}, // HID error usage
+                new byte[]{0x43,2,0xff,0x44,2,0xff,0xff}, // invalid keyboard usage
+                new byte[]{0x43,1,0xe1,0x44,1,0xe1,0xff}, // wrong flag for Shift
+                new byte[]{0x43,1,0xe0,0x43,0,4,0x44,0,4,0xff}, // Ctrl left down
+                new byte[]{0x43,1,0xe0,0x43,2,0xe1,0x43,0,4,0x44,0,4,0x44,1,0xe0,0x44,2,0xe1,0xff},
+                new byte[]{0x43,1,0xe0,1,0x44,1,0xe0,0xff}, // modifier spans release
+                new byte[]{0x43,0,4,0x44,0,4,1,0xff}, // missing release action
+                new byte[]{0x43,0,4,0x44,0,4,1,0x43,0,5,0x40,0,10,0x44,0,5,2,0xff},
+                new byte[]{0x43,0,4,0x40,0,50,0x44,0,4,3,0xff}, // infinite repeat
+                new byte[]{0x43,0,4,0x44,0,4,2,0xff},
+                new byte[]{0x43,0,4,0x40,0,0,0x44,0,4,0x40,0,0,2,0xff}
+            }){
+                Expect(!Sequences.Valid(code),"unsafe sequence "+BitConverter.ToString(code));
+                d.Extra[4]=code;Guarded(()=>d.Plan(x),"sequence");
+            }
+            m.Clean();
+        });
+        Test("long sequences share noncontiguous pages without overwriting occupied storage",delegate{
+            var m=new Mouse();m.Enable(2);
+            for(int p=8;p<16;p++)if(p!=9)m.s[p][0]=0xa5;
+            var h=m.Open();var x=h.Read();var d=new Draft(x,2);
+            var code=LongSequence(4);d.Extra[4]=code;d.Extra[20]=code.ToArray();
+            var shortBank=x.Copy();shortBank.S[9][0]=0xa5;
+            Guarded(()=>d.Plan(shortBank),"sequence");m.Clean();
+            h.Save(x,d.Plan(x),2,folder);VerifyBefore(x);
+            var y=m.Open().Read();var b=ImageData.Button(y.S[2],4);
+            Expect(m.committed.Take(2).OrderBy(p=>p).SequenceEqual(new[]{7,9})&&
+                   m.committed.Skip(2).SequenceEqual(new[]{2}),"expected both pages before the profile");
+            Expect(b.SequenceEqual(ImageData.Button(y.S[2],20))&&y.Sequence(b).SequenceEqual(code),"lost data or duplicate storage");
+            Expect(Enumerable.Range(6,10).Where(p=>p!=7&&p!=9).All(p=>x.S[p].SequenceEqual(y.S[p])),"occupied storage changed");
+            var other=new Draft(y,3);other.Extra[5]=Tap(8);
+            Guarded(()=>other.Plan(y),"sequence");
+        });
+        Test("storage sets the tap count and freed continuation pages can be reused",delegate{
+            foreach(bool timed in new[]{true,false}){
+                var m=new Mouse();var x=m.Open().Read();var d=new Draft(x,1);
+                int count=timed?185:370;
+                Func<int,byte[]> sequence=n=>{
+                    var data=new List<byte>();
+                    for(int i=0;i<n;i++){
+                        if(timed&&i>0)data.AddRange(new byte[]{64,0,50});
+                        if(timed)data.AddRange(Tap(4).Take(9));
+                        else data.AddRange(new byte[]{67,0,4,68,0,4});
+                    }
+                    data.Add(255);return data.ToArray();
+                };
+                d.Extra[4]=sequence(count);
+                var y=d.Plan(x);
+                Expect(y.Sequence(ImageData.Button(y.S[1],4)).SequenceEqual(d.Extra[4]),"full bank readback");
+                Expect(y.FreePages().Length==0,"referenced pages must stay reserved");
+                var damaged=y.Copy();damaged.S[8][2]^=1;
+                Expect(damaged.Sequence(ImageData.Button(y.S[1],4))==null,"bad continuation checksum");
+                d.Extra[4]=sequence(count+1);Guarded(()=>d.Plan(x),"sequence");
+                var remove=new Draft(y,1);
+                remove.Set(4,ImageData.Button(x.S[1],4));
+                Expect(remove.Plan(y).FreePages().Length==9,"could not recycle released pages");
+                m.Clean();
+            }
+        });
+        Test("switching checks continuation data and rejects invalid jumps and cycles",delegate{
+            var m=new Mouse{mode=1};m.Enable(2);
+            new byte[]{0,7,0,0}.CopyTo(m.s[2],44);Seal(m.s[2]);
+            var code=LongSequence(4);
+            Array.Copy(code,m.s[7],246);new byte[]{0x60,0,9,0,0}.CopyTo(m.s[7],246);
+            Array.Copy(code,246,m.s[9],0,code.Length-246);
+            var h=m.Open();var x=h.Read();
+            Expect(x.Sequence(ImageData.Button(x.S[2],3)).SequenceEqual(code),"failed to follow continuation");
+            m.s[9][2]^=1;Guarded(()=>h.Switch(x,2),"changed");m.s[9][2]^=1;
+            foreach(byte page in new byte[]{5,16,7}){
+                m.s[7][248]=page;
+                Expect(h.Read().Sequence(ImageData.Button(x.S[2],3))==null,"accepted invalid continuation");
+                Guarded(()=>h.AutoSelect(x.Unit,2,()=>true),"sequence");m.Clean();
+            }
+            m.s[7][248]=9;
+            bool wanted=true;m.after=(op,p)=>{if(op==0x50&&p[1]==9)wanted=false;};
+            Expect(h.AutoSelect(x.Unit,2,()=>wanted)==0&&!wanted,"selected after cancellation on continuation");
+            m.Clean();m.after=null;
+            Expect(h.AutoSelect(x.Unit,2,()=>true)==2,"valid continuation blocked");
+            VerifyOrder(m);
         });
         Test("identical sequence edits allocate nothing even without free pages",delegate{
             var m=new Mouse{mode=1};var h=m.Open();
@@ -354,6 +570,19 @@ internal static class MockTest {
             var restored=h.Save(z,restore.Plan(z),2,folder);
             Expect(restored.S[2].SequenceEqual(x.S[2])&&!restored.Enabled(2)&&restored.S[3].SequenceEqual(z.S[3]),"slot restore");
             VerifyOrder(m,7,2,0,3,0,2,0);
+        });
+        Test("restoring a pointer protects an otherwise unreferenced page",delegate{
+            var m=new Mouse();Tap(4).CopyTo(m.s[7],0);
+            for(int p=8;p<16;p++)m.s[p][0]=0xa5;
+            var x=m.Open().Read();var backup=x.Copy();
+            new byte[]{0,7,0,0}.CopyTo(backup.S[1],44);Seal(backup.S[1]);
+            var d=new Draft(x,2);d.Import(x,backup,1);d.Extra[4]=Tap(6);
+            Guarded(()=>d.Plan(x),"sequence");
+            x.S[9][0]=255;
+            var y=d.Plan(x);
+            Expect(x.S[7].SequenceEqual(y.S[7])&&y.Sequence(ImageData.Button(y.S[2],3)).SequenceEqual(Tap(4)),
+                   "changed restored data");
+            m.Clean();
         });
         Test("import relocates a sequence when prior page is occupied",delegate{
             var m=new Mouse();var h=m.Open();var x=h.Read();var old=Edit(x,3,true).Plan(x);
@@ -410,7 +639,8 @@ internal static class MockTest {
         Test("bad sequence, space exhaustion, unsafe relocation, length and protected pages",delegate{
             var m=new Mouse();var h=m.Open();var x=h.Read();var d=Edit(x,2,true);d.Extra[7]=new byte[]{67,0,4,255};
             Guarded(()=>d.Plan(x),"invalid key");
-            d=new Draft(x,2);for(int i=2;i<30;i++)d.Extra[i]=Tap(i+2);Guarded(()=>d.Plan(x),"253");
+            d=new Draft(x,2);for(int i=0;i<5;i++)d.Extra[i+3]=LongSequence(i+4);
+            Guarded(()=>d.Plan(x),"sequence"); // 5 distinct sequences exceed all nine available pages.
             var src=x.Copy();new byte[]{0,7,0,0}.CopyTo(src.S[1],44);src.S[7][0]=66;Seal(src.S[1]);
             Guarded(()=>new Draft(x,2).Import(x,src,1),"macro");
             var plan=Edit(x,2,false).Plan(x);plan.S[6][0]^=1;Guarded(()=>h.Save(x,plan,2,folder),"sequence");
@@ -445,6 +675,22 @@ internal static class MockTest {
             m.after=(op,p)=>{if(op==fault)throw new TimeoutException("fixture timeout");};
             var e=Fails<IOException>(()=>h.Save(x,Edit(x,2,true).Plan(x),2,folder),"fixture timeout");
             VerifyBefore(x);Expect(e.Message.Contains(Files()[0])&&m.started.SequenceEqual(new[]{7})&&m.committed.Count==(fault==128?1:0),"repeated or unguarded write");
+        });
+        Test("interrupted second sequence page leaves profile and directory untouched",delegate{
+            var m=new Mouse();var h=m.Open();var x=h.Read();var d=new Draft(x,2){Enabled=true};
+            d.Extra[4]=LongSequence(4);
+            m.before=(op,p)=>{if(op==0x70&&m.sector>=7&&m.started.Count==2)throw new TimeoutException("second macro page");};
+            Fails<IOException>(()=>h.Save(x,d.Plan(x),2,folder),"second macro page");
+            Expect(m.started.Count==2&&m.started.All(p=>p>=7)&&m.committed.Count==1,"retried or wrote profile");
+            Expect(Enumerable.Range(0,7).All(p=>m.s[p].SequenceEqual(x.S[p])),"original settings changed");
+            VerifyBefore(x);
+        });
+        Test("changed first page during second write blocks the new profile pointer",delegate{
+            var m=new Mouse();var h=m.Open();var x=h.Read();var d=new Draft(x,2){Enabled=true};
+            d.Extra[4]=LongSequence(4);
+            m.after=(op,p)=>{if(op==128&&m.committed.Count==2)m.s[7][5]^=1;};
+            Fails<IOException>(()=>h.Save(x,d.Plan(x),2,folder),"changed during save");
+            VerifyBefore(x);VerifyOrder(m,7,8);
         });
         Test("sector verification fails before directory activation",delegate{
             var m=new Mouse();var h=m.Open();var x=h.Read();m.after=(op,p)=>{if(op==128)m.s[2][2]^=1;};

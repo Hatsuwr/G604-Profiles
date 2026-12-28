@@ -31,7 +31,7 @@ internal class Editor {
     bool quitting,closeWhenIdle;
     ImageData pendingSave,previous;
     internal readonly DpiMonitor Sensor;
-    internal Func<Window,string,byte[],byte[],byte[]> ChooseBinding=BindingPicker.Edit;
+    internal Func<Window,string,BindingPicker.Assignment,byte[],BindingPicker.Assignment> ChooseBinding=BindingPicker.Edit;
     Draft draft;
     bool filling, dirty, busy,second;
     int slot=1;
@@ -39,13 +39,12 @@ internal class Editor {
     static string[] names={"Left click","Right click","Wheel click","G4","G5","G6","G7","G8","G9","DPI −","DPI +","Tilt left","Tilt right","Scroll down","Scroll up"};
     static string[] defaults={"80010001","80010002","80010004","90070000","80010008","80010010","80020020","8002001f","8002001e","90040000","90030000","90010000","90020000","90100000","90110000"};
     static string[] keynames={"Left click","Right click","Wheel click","G4","G5","G6","G7","G8","G9","DPI down","DPI up","Tilt left","Tilt right","Scroll down","Scroll up"};
-    static SolidColorBrush ColorOf(string color){return (SolidColorBrush)new BrushConverter().ConvertFrom(color);}
     static byte[] Factory(int j){return j>=16?new byte[]{255,255,255,255}:Enumerable.Range(0,4).Select(i=>Convert.ToByte(defaults[j].Substring(i*2,2),16)).ToArray();}
     static TextBlock Caption(string value,double size,string color,bool bold){
-        return new TextBlock{Text=value,TextTrimming=TextTrimming.CharacterEllipsis,FontSize=size,Foreground=ColorOf(color),FontWeight=bold?FontWeights.SemiBold:FontWeights.Normal,VerticalAlignment=VerticalAlignment.Center};
+        return new TextBlock{Text=value,TextTrimming=TextTrimming.CharacterEllipsis,FontSize=size,Foreground=Theme.Ink(color),FontWeight=bold?FontWeights.SemiBold:FontWeights.Normal,VerticalAlignment=VerticalAlignment.Center};
     }
     static void Name(FrameworkElement x,string s){AutomationProperties.SetName(x,s);}
-    void Status(string text,bool problem=false){ T("Status").Text=text; T("Status").Foreground=ColorOf(problem?"#FF9898":"#B5C5D5"); }
+    void Status(string text,bool problem=false){ T("Status").Text=text; T("Status").Foreground=Theme.Ink(problem?"#FF9898":"#B5C5D5"); }
     void Warn(string msg){Theme.Notice(W,"Check these settings",msg);}
     bool Confirm(string title,string msg){
         return Theme.Notice(W,title,msg,title.StartsWith("Discard")?"Discard edits":title.StartsWith("Write")?"Save to mouse":"Activate slot",true);
@@ -55,6 +54,7 @@ internal class Editor {
         receiver=gate??new object();host=owner;
         Theme.Install();
         using(var s=Assembly.GetExecutingAssembly().GetManifestResourceStream("Main.xaml"))W=(Window)XamlReader.Load(s);
+        T("AppVersion").Text="v"+typeof(Editor).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>().InformationalVersion;
         W.Height=Math.Min(W.Height,SystemParameters.WorkArea.Height-12);
         W.Width=Math.Min(W.Width,SystemParameters.WorkArea.Width-12);
         W.Icon=ImagingIcon();
@@ -80,15 +80,11 @@ internal class Editor {
         B("AppSwitch").Click+=(s,e)=>{if(host!=null)host.Settings();};
         B("Pause").Click+=(s,e)=>{if(host!=null)host.TogglePause();};
         B("Quit").Click+=(s,e)=>{if(host!=null)host.Quit();};
-        for(int input=4;input<=9;input++){
-            var key=B("Map"+input);
-            key.Click+=(s,e)=>{var target=key.Tag as Button;if(target!=null)target.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,target));};
-            key.MouseEnter+=(s,e)=>{var target=key.Tag as Button;if(target!=null)target.BorderBrush=ColorOf("#64E0CA");};
-            key.MouseLeave+=(s,e)=>{var target=key.Tag as Button;if(target!=null)target.ClearValue(Control.BorderBrushProperty);};
-        }
+        foreach(int i in new[]{3,4,5,6,7,8,9,10,0,1,2,11,12,14,13})BuildInput(i);
         Def=Get<ComboBox>("Default");Shift=Get<ComboBox>("ShiftDpi");
         Enabled=Get<CheckBox>("Enabled");ProfileName=Get<TextBox>("ProfileName");
         for(int i=0;i<5;i++){
+            Def.Items.Add(new ComboBoxItem());Shift.Items.Add(new ComboBoxItem());
             var box=levels[i]=new TextBox{Margin=new Thickness(0,0,6,0),MaxLength=5,Height=34,Padding=new Thickness(5,4,5,4),HorizontalContentAlignment=HorizontalAlignment.Center};
             Name(box,"DPI step "+(i+1));Get<System.Windows.Controls.Primitives.UniformGrid>("Dpis").Children.Add(box);
             box.TextChanged+=(s,e)=>{if(!filling){ UpdateDpiLabels(); Mark(); }};
@@ -102,8 +98,8 @@ internal class Editor {
         B("Save").Click+=(s,e)=>Save();
         B("Revert").Click+=(s,e)=>{if(MayDrop())ShowSlot(slot);};
         B("Copy").Click+=(s,e)=>CopyMenu();
-        B("Standard").Click+=(s,e)=>{second=false;Assignments();};
-        B("Gshift").Click+=(s,e)=>{second=true;Assignments();};
+        B("Standard").Click+=(s,e)=>{if(second){second=false;Assignments();}};
+        B("Gshift").Click+=(s,e)=>{if(!second){second=true;Assignments();}};
         W.Closing+=(s,e)=>{
             if(!quitting&&Resident&&busy&&!dirty){
                 e.Cancel=true;closeWhenIdle=true;W.Hide();return;
@@ -126,7 +122,7 @@ internal class Editor {
     internal void SwitchStatus(string state,string issue){
         var toggle=B("AppSwitch");
         toggle.Content="App switching · "+state;
-        toggle.Foreground=ColorOf(issue!=null?"#FF9898":Resident?"#81E8D5":"#EFF4F8");
+        toggle.Foreground=Theme.Ink(issue!=null?"#FF9898":Resident?"#81E8D5":"#EFF4F8");
         toggle.ToolTip=issue??"Assign programs to saved onboard slots";
         B("Quit").Visibility=B("Pause").Visibility=Resident?Visibility.Visible:Visibility.Collapsed;
         B("Pause").Content=state=="Paused"?"Resume":"Pause";
@@ -139,13 +135,12 @@ internal class Editor {
     }
     void UpdateDpiLabels(){
         bool old=filling;filling=true;
-        foreach(var combo in new[]{Def,Shift}){
-            int n=combo.SelectedIndex; combo.Items.Clear();
-            for(int i=0;i<5;i++){
-                string t=levels[i].Text.Trim();
-                combo.Items.Add(new ComboBoxItem{Content=t.Length==0?"—":t,IsEnabled=t.Length!=0});
-            }
-            combo.SelectedIndex=n;
+        for(int i=0;i<levels.Length;i++){
+            string t=levels[i].Text.Trim();
+            var def=(ComboBoxItem)Def.Items[i];
+            var shift=(ComboBoxItem)Shift.Items[i];
+            def.Content=shift.Content=t.Length==0?"—":t;
+            def.IsEnabled=shift.IsEnabled=t.Length!=0;
         }
         filling=old;
     }
@@ -160,7 +155,7 @@ internal class Editor {
     void Mark(){
         if(filling||draft==null)return;
         dirty=true; Controls();
-        Status("Unsaved changes in slot "+slot+". Review them before writing to the mouse.");
+        Status("Slot "+slot+" is a draft. Choose Review & save to write it to the mouse.");
     }
 
     void Controls(){
@@ -197,9 +192,9 @@ internal class Editor {
         for(int i=1;i<=5;i++){
             bool sel=n==i;
             var btn=new Button{Padding=new Thickness(10,7,9,7),Margin=new Thickness(0,0,0,5),HorizontalContentAlignment=HorizontalAlignment.Stretch,
-                Background=ColorOf(sel?"#173635":"#1C232C"),BorderBrush=ColorOf(sel?"#51C7B5":"#303B48")};
+                Background=Theme.Ink(sel?"#173635":"#1C232C"),BorderBrush=Theme.Ink(sel?"#51C7B5":"#303B48")};
             var layout=new DockPanel();btn.Content=layout;
-            var num=new Border{Height=29,Width=29,CornerRadius=new CornerRadius(6),Margin=new Thickness(0,0,10,0),Background=ColorOf(sel?"#64E0CA":"#293440")};
+            var num=new Border{Height=29,Width=29,CornerRadius=new CornerRadius(6),Margin=new Thickness(0,0,10,0),Background=Theme.Ink(sel?"#64E0CA":"#293440")};
             var label=Caption(i.ToString(),14,sel?"#09241F":"#B8C8D6",true);label.HorizontalAlignment=HorizontalAlignment.Center;num.Child=label;
             layout.Children.Add(num);
             var body=new StackPanel();
@@ -218,60 +213,77 @@ internal class Editor {
         return "Editing slot "+slot+". Changes stay here until you save them.";
     }
     void Layer(string id,bool on) {
-        B(id).Background=ColorOf(on?"#173635":"#232C36");B(id).Foreground=ColorOf(on?"#81E8D5":"#C2CDDA");
-        B(id).BorderBrush=ColorOf(on?"#429D91":"#354252");
+        B(id).Background=Theme.Ink(on?"#173635":"#232C36");B(id).Foreground=Theme.Ink(on?"#81E8D5":"#C2CDDA");
+        B(id).BorderBrush=Theme.Ink(on?"#429D91":"#354252");
     }
-    byte[] ActiveSeq(int j){
-        byte[] b;return draft.Extra.TryGetValue(j,out b)?b:Live.Sequence(ImageData.Button(draft.P,j));
-    }
+    // Create the 15 controls once. Read from the current draft and layer at
+    // click time so reusing a row never reuses an old slot's assignment.
+    readonly Action[] paintInput=new Action[15];
+    int BindingIndex(int input){return second?input+16:input;}
     static string FormatButton(byte[] b,byte[] seq){
-        if(seq!=null)return Sequences.Describe(seq)??"Stored sequence";
-        if(b.All(y=>y==255))return "Unassigned";
-        return BindingPicker.Describe(b);
+        return seq==null ? BindingPicker.Describe(b) : Sequences.Describe(seq)??"Stored sequence";
     }
     void Assignments(){
         Layer("Standard",!second);Layer("Gshift",second);
-        T("LayerHint").Text=second?"Hold a button assigned to G-Shift on the standard layer to use these controls.":"Click a thumb button or an action to edit it. Use ••• for key sequences and resets.";
-        var left=Get<StackPanel>("ButtonsLeft");var right=Get<StackPanel>("ButtonsRight");
-        left.Children.Clear();right.Children.Clear();
-        foreach(int idx in new[]{3,4,5,6,7,8,9,10,0,1,2,11,12,14,13}){
-            int i=idx, j=idx+(second?16:0);
-            var row=new DockPanel{Margin=new Thickness(0,3,0,3),Height=35};
-            (idx>=3&&idx<=10?left:right).Children.Add(row);
-            var a=ImageData.Button(draft.P,j); var seq=ActiveSeq(j);
-            bool edited=draft.Extra.ContainsKey(j)||!a.SequenceEqual(ImageData.Button(Live.S[slot],j));
-            var control=Caption(names[i],14,edited?"#64E0CA":"#B8C8D6",edited);control.Width=85;
-            if(i>=3&&i<=8) control.ToolTip="Thumb button "+names[i];
-            row.Children.Add(control);
-            string text=FormatButton(a,seq);
-            var more=new Button{Content="•••",Padding=new Thickness(0),Width=33,FontSize=11,Margin=new Thickness(4,0,0,0),ToolTip="Key sequence and reset options"};
-            Name(more,"More options for "+keynames[i]); DockPanel.SetDock(more,Dock.Right);row.Children.Add(more);
-            var btn=new Button{Content=Caption(text,13,edited?"#81E8D5":"#EFF4F8",true),Padding=new Thickness(9,4,9,4),HorizontalContentAlignment=HorizontalAlignment.Stretch,ToolTip=text};
+        T("LayerHint").Text=second?"Hold a button assigned to G-Shift on the standard layer to use these controls.":"Click a thumb button or an assignment to edit it.";
+        foreach(var paint in paintInput)paint();
+    }
+    void BuildInput(int i){
+        var row=new DockPanel{Margin=new Thickness(0,3,0,3),Height=35};
+        Get<StackPanel>(i>=3&&i<=10?"ButtonsLeft":"ButtonsRight").Children.Add(row);
+        var label=Caption(names[i],14,"#B8C8D6",false);
+        label.Width=85;row.Children.Add(label);
+        var value=Caption("",13,"#EFF4F8",true);
+        var btn=new Button{Content=value,Padding=new Thickness(9,4,9,4),HorizontalContentAlignment=HorizontalAlignment.Stretch};
+        row.Children.Add(btn);
+        btn.Click+=(s,e)=>EditInput(i);
+        var map=i>=3&&i<=8?B("Map"+(i+1)):null;
+        bool edited=false;
+        if(map!=null){
+            label.ToolTip="Thumb button "+names[i];
+            map.Tag=btn;
+            map.Click+=(s,e)=>EditInput(i);
+            map.MouseEnter+=(s,e)=>btn.BorderBrush=Theme.Ink("#64E0CA");
+            map.MouseLeave+=(s,e)=>btn.BorderBrush=Theme.Ink(edited?"#438A81":"#354252");
+            btn.MouseEnter+=(s,e)=>{map.Background=Theme.Ink("#64E0CA");map.Foreground=Theme.Ink("#09241F");};
+            btn.MouseLeave+=(s,e)=>{map.ClearValue(Control.BackgroundProperty);map.ClearValue(Control.ForegroundProperty);};
+        }
+        paintInput[i]=()=>{
+            int j=BindingIndex(i);
+            byte[] binding=ImageData.Button(draft.P,j),sequence;
+            bool staged=draft.Extra.TryGetValue(j,out sequence);
+            if(!staged)sequence=Live.Sequence(binding);
+            edited=staged||!binding.SequenceEqual(ImageData.Button(Live.S[slot],j));
+            string text=FormatButton(binding,sequence);
+            label.Foreground=Theme.Ink(edited?"#64E0CA":"#B8C8D6");
+            label.FontWeight=edited?FontWeights.SemiBold:FontWeights.Normal;
+            value.Foreground=Theme.Ink(edited?"#81E8D5":"#EFF4F8");
+            value.Text=text;btn.ToolTip=text;
+            btn.Background=Theme.Ink(edited?"#173635":"#232C36");
+            btn.BorderBrush=Theme.Ink(edited?"#438A81":"#354252");
             Name(btn,keynames[i]+", "+text);
-            if(edited){btn.Background=ColorOf("#173635");btn.BorderBrush=ColorOf("#438A81");}
-            btn.Click+=(s,e)=>{
-                var value=ChooseBinding(W,keynames[i],draft.Extra.ContainsKey(j)?new byte[4]:a,Factory(j));
-                if(value!=null&&(!value.SequenceEqual(a)||draft.Extra.ContainsKey(j))){draft.Set(j,value);Mark();Assignments();}
-            };
-            more.Click+=(s,e)=>{
-                var menu=new ContextMenu();
-                Add(menu,"Edit key sequence…",()=>{
-                    var value=Sequences.Edit(W,keynames[i],seq);
-                    if(value!=null){draft.Extra[j]=value;Mark();Assignments();}
-                });
-                Add(menu,"Revert this input",()=>{draft.Set(j,ImageData.Button(Live.S[slot],j));Mark();Assignments();});
-                Add(menu,"Factory assignment",()=>{draft.Set(j,Factory(j));Mark();Assignments();});
-                menu.PlacementTarget=more;menu.IsOpen=true;
-            };
-            if(i>=3 && i<=8){
-                var map=B("Map"+(i+1));map.Tag=btn;
+            if(map!=null){
                 map.ToolTip=names[i]+"   ·   "+text;
                 Name(map,"Edit "+names[i]+", "+text);
-                btn.MouseEnter+=(s,e)=>{map.Background=ColorOf("#64E0CA");map.Foreground=ColorOf("#09241F");};
-                btn.MouseLeave+=(s,e)=>{map.ClearValue(Control.BackgroundProperty);map.ClearValue(Control.ForegroundProperty);};
             }
-            row.Children.Add(btn);
-        }
+        };
+    }
+    void SetInput(int i,byte[] value){
+        int j=BindingIndex(i);
+        if(value==null||(!draft.Extra.ContainsKey(j)&&value.SequenceEqual(ImageData.Button(draft.P,j))))return;
+        draft.Set(j,value);Mark();paintInput[i]();
+    }
+    void EditInput(int i){
+        int j=BindingIndex(i);
+        byte[] current=ImageData.Button(draft.P,j),saved=ImageData.Button(Live.S[slot],j),code;
+        if(!draft.Extra.TryGetValue(j,out code))code=Live.Sequence(current);
+        var input=new BindingPicker.Assignment(current,code){CheckSpace=draft.CheckSpace(Live,j)};
+        var choice=ChooseBinding(W,keynames[i],input,Factory(j));
+        if(choice==null)return;
+        if(choice.Code==null){SetInput(i,choice.Binding);return;}
+        var prior=Live.Sequence(saved);
+        if(prior!=null&&prior.SequenceEqual(choice.Code)){SetInput(i,saved);return;}
+        draft.Extra[j]=choice.Code;Mark();paintInput[i]();
     }
     static void Add(ContextMenu m,string caption,Action action){
         var it=new MenuItem{Header=caption,Padding=new Thickness(7,5,9,5)};
@@ -343,8 +355,10 @@ internal class Editor {
             if(j%16==15)continue;
             var old=ImageData.Button(a,j); var next=ImageData.Button(b,j);
             if(old.SequenceEqual(next))continue;
-            string before=FormatButton(old,Live.Sequence(old)),after=FormatButton(next,p.Sequence(next));
-            if(before!=after||draft.Extra.ContainsKey(j))lines.Add((j>=16?"G-Shift  ":"")+names[j%16]+"    "+
+            var oldCode=Live.Sequence(old);var newCode=p.Sequence(next);
+            string before=FormatButton(old,oldCode),after=FormatButton(next,newCode);
+            bool sequenceChanged=oldCode==null?newCode!=null:newCode==null||!oldCode.SequenceEqual(newCode);
+            if(before!=after||sequenceChanged)lines.Add((j>=16?"G-Shift  ":"")+names[j%16]+"    "+
                 (before==after?"Sequence or timing changed ("+after+")":before+"  →  "+after));
         }
         if(lines.Count==0)lines.Add("Replace slot data from the selected profile");

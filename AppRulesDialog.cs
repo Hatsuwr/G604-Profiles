@@ -35,17 +35,16 @@ internal static class AppRulesDialog {
         readonly StackPanel rows = new StackPanel();
         readonly List<Rule> rules = new List<Rule>();
 
-        static Brush Ink(string color) { return (Brush)new BrushConverter().ConvertFrom(color); }
         static TextBlock Text(string value, double size = 13, bool bold = false) {
             return new TextBlock {
                 Text = value, FontSize = size, TextWrapping = TextWrapping.Wrap,
                 FontWeight = bold ? FontWeights.SemiBold : FontWeights.Normal,
-                Foreground = Ink(bold ? "#EFF4F8" : "#A5B3C2"), VerticalAlignment = VerticalAlignment.Center
+                Foreground = Theme.Ink(bold ? "#EFF4F8" : "#A5B3C2"), VerticalAlignment = VerticalAlignment.Center
             };
         }
         static Border Card(UIElement content) {
             return new Border {
-                Child = content, Background = Ink("#191F27"), BorderBrush = Ink("#303B48"),
+                Child = content, Background = Theme.Ink("#191F27"), BorderBrush = Theme.Ink("#303B48"),
                 CornerRadius = new CornerRadius(9), BorderThickness = new Thickness(1),
                 Padding = new Thickness(16,14,16,14), Margin = new Thickness(0,0,0,12)
             };
@@ -68,7 +67,7 @@ internal static class AppRulesDialog {
                 Title = "App switching", Width = width, Height = height,
                 MinWidth = Math.Min(650, width), MinHeight = Math.Min(385, height),
                 WindowStartupLocation = owner == null ? WindowStartupLocation.CenterScreen : WindowStartupLocation.CenterOwner,
-                ShowInTaskbar = owner == null, Background = Ink("#101419"), Foreground = Ink("#EFF4F8"),
+                ShowInTaskbar = owner == null, Background = Theme.Ink("#101419"), Foreground = Theme.Ink("#EFF4F8"),
                 FontFamily = new FontFamily("Segoe UI"), FontSize = 14, UseLayoutRounding = true
             };
             if (owner != null) Window.Owner = owner;

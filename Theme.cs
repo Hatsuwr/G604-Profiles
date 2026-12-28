@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows;
@@ -30,7 +31,18 @@ internal static class Theme {
             }catch(DllNotFoundException){}catch(EntryPointNotFoundException){}
         };
     }
-    static SolidColorBrush Ink(string s){return (SolidColorBrush)new BrushConverter().ConvertFrom(s);}
+    // Only the UI thread uses this fixed palette. Frozen brushes are shared
+    // across the editor and its dialogs.
+    static readonly Dictionary<string,SolidColorBrush> palette=new Dictionary<string,SolidColorBrush>();
+    internal static SolidColorBrush Ink(string hex){
+        SolidColorBrush brush;
+        if(!palette.TryGetValue(hex,out brush)){
+            brush=new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
+            brush.Freeze();
+            palette.Add(hex,brush);
+        }
+        return brush;
+    }
     public static Window NoticeWindow(Window owner,string title,string body,string action,bool question){
         var w=new Window{Width=486,SizeToContent=SizeToContent.Height,MaxHeight=Math.Min(710,SystemParameters.WorkArea.Height-32),
             ResizeMode=ResizeMode.NoResize,WindowStartupLocation=owner==null?WindowStartupLocation.CenterScreen:WindowStartupLocation.CenterOwner,

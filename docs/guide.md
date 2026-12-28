@@ -9,9 +9,44 @@ This is a portable, independent editor for the Logitech G604 on Windows x64 thro
 3. Rename a slot, check **Enabled** to make it available, or copy another slot's stored settings using **Copy from**. Keep at least one slot enabled. Switch away before disabling an active slot.
 4. **Current DPI** in the Sensitivity panel shows the live sensor value even when you edit a different slot. It updates automatically when you change DPI on the mouse. A dash means a reading is unavailable. The editor checks the sensor about every 250 ms in the foreground or 750 ms when unfocused. It pauses while minimized or performing profile operations and stops when closed. Enter one to five increasing DPI steps, 100–25,600 in multiples of 50. **DPI Shift** sets the temporary sensitivity for a button assigned to that function. Edited profiles use a 1 ms report period (1,000 Hz).
 5. Click an input or one of the six labels in the side view to change its assignment. With the front of the mouse pointing left, the upper row is G9, G8, G7 and the lower row is G6, G5, G4. The diagram follows the selected layer. Use **Profiles → Cycle profiles** on an accessible button across all enabled profiles to switch without the editor. To use the second layer, give a button on Standard the G-Shift function. Hold that button while pressing another assigned input. Keep both left and right click on Standard.
-6. Use the three-dot menu to enter a one-shot keyboard sequence, reset one input, or undo one edit. Choose **Keyboard shortcut** for simultaneous keys like Ctrl+Shift+T. Choose **Edit key sequence** for separate key taps like F3, 4. Punctuation follows the US keyboard layout.
-7. Choose **Review & save** and read the change summary before confirming. Avoid competing edits, switching profiles during a write, or disconnecting the receiver. Use a fresh battery if it is low. A slot with the same saved data needs no write.
+6. Under **Assignment type**, choose **Modifier key** for a key such as **Left Shift**, **Keyboard shortcut** for a combination like Ctrl+Shift+T, or **Key sequence** for separate taps. Older **Modifiers only** assignments keep their original format. Choose **Factory default** to restore the original factory assignment. **Revert edits** on the main screen discards all unsaved changes to the slot.
+7. **Apply to draft** updates the editor. Choose **Review & save**, read the change summary and confirm with **Save to mouse**. Avoid competing edits, switching profiles during a write, or disconnecting the receiver. Use a fresh battery if it is low. A slot with the same saved data needs no write.
 8. With **App switching** off, closing the editor exits the utility completely. Your G604 keeps its onboard settings.
+
+## Key sequences
+
+Click an assignment and choose **Key sequence**. Choose **Record** and press the shortcuts to append them. Look for each combination in the step list. **Stop**, Esc or moving focus ends recording. Only the focused Record button listens for keys. Recording adds steps with editable timings. Windows may intercept system shortcuts.
+
+You can also type or paste `Ctrl+Shift+T, Tab, Right Alt+E`. Use commas between steps and `+` within a shortcut. Recorded letters appear in lowercase, with shortcuts shown as `Shift+A` or `Ctrl+A`. When typing names, `a` and `A` refer to the same key. Type `Shift+A` for a capital A with Caps Lock off. `Control` and `Ctrl` both work. Ctrl, Shift, Alt and Win default to the left side. See **Supported keys** for names, including `Esc`, `NumEnter` and `Comma`. Punctuation follows the US keyboard layout.
+
+With **Once** selected, enter `F3, 4, Enter`. Set **Gap after** on the F3 row to 100 and on the 4 row to 350. This requests a 100 ms wait after F3 and a 350 ms wait after 4. The last key has no gap.
+
+![Example key sequence with different hold times and gaps](key-sequence.png)
+
+**Hold** is the time from key down to key up. **Gap after** is the time from key up to the next key down. Use whole milliseconds. Zero omits the wait. For a two-second gap enter `2000`. The editor splits longer waits into instructions of up to 65,535 ms each. The preview shows the programmed waits for one run, excluding any time spent waiting for the physical button to be released. Actual playback can vary.
+
+**Apply first row to all** copies the first hold and gap across the sequence. When the first row has no gap, the button copies holds only. Timing stays with the numbered step in each group. Check the rows after inserting or removing keys.
+
+Choose **Apply to draft**, then **Review & save** and **Save to mouse**. Confirm that the edited slot is in use. A saved sequence runs with the editor closed. If an existing macro uses instructions the editor cannot display, leave **Keep current assignment** selected to preserve it.
+
+To check both modifiers on a spare button, use `Ctrl+A, Shift+A, b` with Caps Lock off. Put some disposable text in an otherwise empty scratch document and leave the caret at the end. Press the mouse button once. The expected result is just `Ab`. Ctrl+A selects the text, Shift+A replaces it with a capital A, and the lowercase b shows that Shift was released.
+
+### Experimental playback
+
+The new modes, shortcuts within sequences, long waits and multi-sector saves have been tested with simulated profiles. Playback on G604 hardware still needs confirmation. Back up first and try short examples on a spare button with a blank text document focused. Make sure you can still select another profile.
+
+- **Repeat while held** repeats the group. The last gap separates cycles. Try `x` with a 50 ms hold and a 250 ms gap. Release the button to stop repeating. The current cycle may finish first. A repeating sequence needs at least one nonzero hold or gap.
+- **On press and release** runs the first group once and waits for button release before the second. Try `a` on press and `b` on release. Both groups need at least one step. Modifiers are released with their step.
+
+![Separate actions for button press and release](sequence-release.png)
+
+### Sequence storage
+
+The editor checks the encoded instructions against available space across all five slots and both layers. Each new step uses six bytes plus the waits. The two key events include the modifier flags. Each wait instruction uses three bytes. The preview shows the sequence size before sector links and padding. Older sequences with separate modifier events keep their original bytes until edited.
+
+Each writable sector holds 253 bytes of commands. The editor reserves sector 6 and stages new data in available sectors 7–15 before changing the slot. Identical sequences in the same save can share space. A sequence can continue into another sector with a five-byte link. With all nine sectors free, a single sequence of plain keys fits 185 taps at the default 50 ms holds and gaps, or 370 taps with no waits, in the simulator. A very short press may be missed by an application.
+
+An edit needs room for its new data while the saved version is still intact. If there is too little space, shorten the sequence or back up and remove unused sequences in a separate save. Copies in another slot may still reference the same data.
 
 ## Optional app switching
 
@@ -36,7 +71,7 @@ Backups live under %LOCALAPPDATA%\G604 Profiles\Backups. Keep them private. They
 
 After a save error, refresh to check the mouse. The editor retains the draft if the original settings are still on the mouse. If it finds the complete intended changes, it reports success without writing again. If the stored profiles differ from both snapshots, the editor asks before discarding the draft.
 
-The utility supports individual keys, modifier chords, media, mouse, DPI and profile functions and one-shot key sequences of up to 16 taps. The sequence allocator reserves the first macro sector and stages up to 253 bytes of sequence data per edited slot. It leaves unrecognized assignments in place unless explicitly changed. Automatic switching excludes slots with unrecognized macros. It does not create repeat, toggle or Lua macros or update firmware. Some behavior depends on the mouse firmware and has not been tested for every possible binding.
+The utility leaves unrecognized assignments in place unless explicitly changed. Automatic switching excludes slots with unrecognized macros. The editor does not create indefinite loops, toggle macros, Lua scripts or firmware updates. Mouse clicks, scrolling and media actions are available as direct assignments only.
 
 ## Build and validation
 

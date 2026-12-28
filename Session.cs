@@ -48,7 +48,7 @@ internal sealed class Session : Forms.NativeWindow, IDisposable {
     static extern IntPtr SendMessageTimeout(IntPtr window,int msg,IntPtr command,IntPtr value,
                                            uint flags,uint timeout,out IntPtr answer);
 
-    static string Title(bool tray){return Prefix+(tray?"Switcher":"Editor");}
+    static string Title(bool tray){return tray?Prefix+"Switcher":Prefix+"Editor";}
     static IntPtr Find(bool tray){return FindWindowEx(MessageOnly,IntPtr.Zero,null,Title(tray));}
     static uint Pid(IntPtr window){
         uint id;

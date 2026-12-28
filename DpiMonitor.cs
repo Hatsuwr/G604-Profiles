@@ -10,6 +10,7 @@ internal sealed class DpiMonitor {
     readonly Action<int> show;
     internal Action<int> ActiveSlot{get;set;}
     volatile int session;
+    ImageData watched;
     public volatile int IntervalMs=250;
 
     // Inject a simulated source for the offline WPF checks.
@@ -31,6 +32,9 @@ internal sealed class DpiMonitor {
     }
     public void Watch(ImageData image){
         dispatcher.VerifyAccess();
+        // Visibility and state changes can describe the same live session.
+        if(ReferenceEquals(watched,image))return;
+        watched=image;
         int id=++session;
         show(0);
         if(image!=null)Task.Run(()=>ReadLoop(id,image));
