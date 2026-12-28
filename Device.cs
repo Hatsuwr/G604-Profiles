@@ -221,17 +221,34 @@ internal sealed class Device {
         Guard(Sector(n).SequenceEqual(target),"The mouse did not return the expected bytes after the save. Check the backup before continuing.");
     }
     public ImageData Save(ImageData expected,ImageData plan,int n,string folder) {
-        expected.Verify();plan.Verify();SameMouse(expected);
-        Guard(n>=1 && n<=5 && plan.S[n][0]==1 && plan.Unit==expected.Unit,"Invalid save request.");
+        return Save(expected,plan,new[]{n},folder);
+    }
+    public ImageData Save(ImageData expected,ImageData plan,int[] slots,string folder) {
+        Guard(slots!=null && slots.Length>=1 && slots.Length<=5,"Invalid save request. Choose one to five slots.");
+        slots=slots.OrderBy(n=>n).ToArray();
+        Guard(slots[0]>=1 && slots[slots.Length-1]<=5 && slots.Distinct().Count()==slots.Length,
+              "Invalid save request. Choose each slot from 1 through 5 only once.");
+        Guard(expected!=null && plan!=null && plan.Unit==expected.Unit,"Invalid save request.");
+        expected.Verify();plan.Verify();
         Guard(plan.Mode==expected.Mode && plan.Current==expected.Current && plan.Firmware==expected.Firmware,"Snapshot identity or mode mismatch.");
-        ImageData.Clicks(plan.S[n]);
-        var dir=expected.S[0].ToArray(); dir[4*n-2]=plan.S[0][4*n-2];ImageData.Seal(dir);
-        Guard(dir.SequenceEqual(plan.S[0]) && (expected.Current!=n || plan.Enabled(n)),"Cannot change this slot's availability.");
-        int[] extra=Enumerable.Range(1,15).Where(i=>i!=n&&!expected.S[i].SequenceEqual(plan.S[i])).ToArray();
+        var dir=expected.S[0].ToArray();
+        foreach(int n in slots){
+            Guard(plan.S[n][0]==1,"Invalid save request.");
+            ImageData.Clicks(plan.S[n]);
+            dir[4*n-2]=plan.S[0][4*n-2];
+        }
+        ImageData.Seal(dir);
+        Guard(dir.SequenceEqual(plan.S[0]) && (expected.Current==0 || plan.Enabled(expected.Current)),"Cannot change this slot's availability.");
+        foreach(int n in Enumerable.Range(1,5).Except(slots))
+            Guard(plan.S[n].SequenceEqual(expected.S[n]),"An unselected slot changed in the proposed save.");
+        Guard(plan.S[6].SequenceEqual(expected.S[6]),"Cannot change the reserved sequence sector.");
+        int[] extra=Enumerable.Range(7,9).Where(i=>!expected.S[i].SequenceEqual(plan.S[i])).ToArray();
         if(extra.Length!=0){
             var allowed=new HashSet<int>(expected.FreePages());
             var staged=new HashSet<int>();
-            foreach(var b in Enumerable.Range(0,32).Select(j=>ImageData.Button(plan.S[n],j)).Where(ImageData.Macro)){
+            foreach(int n in slots)for(int j=0;j<32;j++){
+                var b=ImageData.Button(plan.S[n],j);
+                if(!ImageData.Macro(b))continue;
                 var pages=new HashSet<int>();
                 var code=MacroBank.Read(b,p=>plan.S[p],pages);
                 if(!pages.Overlaps(extra))continue;
@@ -241,27 +258,33 @@ internal sealed class Device {
             Guard(extra.All(p=>allowed.Contains(p)&&staged.Contains(p)&&ImageData.Crc(plan.S[p],253)==ImageData.Word(plan.S[p],253)),
                   "Undo the draft and check sequence storage.");
         }
+        SameMouse(expected);
         var fresh=Read();
         Guard(fresh.Same(expected),"The mouse or its profiles changed. Refresh to load the current settings before saving.");
         if(plan.Same(expected))return fresh;
         Guard(fresh.Battery>=15 && fresh.Battery<=100,"Replace the AA battery before saving. The mouse did not report a safe charge level.");
-        var path=fresh.Backup(folder,"before-slot-"+n);
+        var path=fresh.Backup(folder,(slots.Length==1?"before-slot-":"before-slots-")+String.Join("-",slots));
         try {
             SameMode(fresh);
             foreach(int page in extra)Put(page,fresh,plan.S[page]);
-            // Before changing the profile pointer, recheck earlier sectors
-            // that could have changed while a later sector was being written.
-            for(int i=0;i<extra.Length-1;i++)
-                Guard(Sector(extra[i]).SequenceEqual(plan.S[extra[i]]),"Sequence data changed during save.");
-            Put(n,fresh,plan.S[n]);
+            // Verify the whole staged bank before committing any profile pointers.
+            foreach(int page in extra)
+                Guard(Sector(page).SequenceEqual(plan.S[page]),"Sequence data changed during save.");
+            foreach(int n in slots)Put(n,fresh,plan.S[n]);
             Put(0,fresh,plan.S[0]);
             // Reselecting resets the live DPI step. The UTF-16 name and CRC do not need a reload.
-            bool reload=extra.Length!=0 || Enumerable.Range(0,253).Any(i=>(i<160 || i>=208) && fresh.S[n][i]!=plan.S[n][i]);
-            if(reload && fresh.Current==n && Mode()==1 && Selected()==n) ask(profile,0x30,0,(byte)n);
+            int active=fresh.Current;
+            bool activeIncluded=slots.Contains(active);
+            bool reload=activeIncluded && Enumerable.Range(0,253).Any(i=>(i<160 || i>=208) && fresh.S[active][i]!=plan.S[active][i]);
+            if(reload){
+                Identify();
+                SameMode(fresh);
+                ask(profile,0x30,0,(byte)active);
+            }
             Thread.Sleep(150);
             var read=Read();
             Guard(plan.Same(read),"Settings or mode differed after save.");
-            Guard(fresh.Current!=n || read.Rate==1000,"The active profile did not report 1,000 Hz.");
+            Guard(!activeIncluded || read.Rate==1000,"The active profile did not report 1,000 Hz.");
             return read;
         } catch(Exception e) {
             throw new IOException("The save could not be fully verified. Some changes may have reached the mouse. Refresh before retrying.\n\n"+e.Message+"\n\nOriginal backup\n"+path,e);

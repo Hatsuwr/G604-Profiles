@@ -65,9 +65,15 @@ The switcher only selects profiles in onboard mode for the configured mouse. It 
 
 ## Backups and limits
 
-**Back up all slots** saves the last verified snapshot. Refresh first if you have changed things elsewhere. The editor also checks all 16 sectors against a fresh read and verifies a new backup before every changed save. Each written sector is read back, followed by a full comparison. There is no automatic retry after a failed write. A multiple-sector save can be partially applied if interrupted. If something fails, refresh and inspect the mouse before making further edits. Corrupt directory or profile checksums block normal editing.
+**Back up profiles** starts with all five slots checked, including disabled profiles. Uncheck the ones you want to omit or use **Clear all** and select individual slots. Choose **Save as…** to pick a folder and name your `.g604` file. The suggested name includes the slots and date. Canceling the file dialog keeps your selection. The editor uses the last verified mouse snapshot. Refresh first if another program changed your settings. Save or revert any pending edits before using either backup action.
 
-Backups live under %LOCALAPPDATA%\G604 Profiles\Backups. Keep them private. They contain the paired mouse identifier, slot contents and macro storage, which may include older unassigned data. To restore, select the destination slot and **Restore this slot**, choose a trusted backup for this mouse, review and save. This restores the corresponding slot, including its enabled flag. Other slots remain unchanged.
+**Restore profiles** opens a file picker. Choose a trusted backup from the same mouse and firmware. All included profiles start checked. Missing slots are grayed out. Uncheck any profiles you want to keep as they are. **Review restore** lists the changes for each affected slot. Confirm with **Restore to mouse** to write them. Profiles return to their original slot numbers with their saved enabled flags. The active slot stays selected. Switch slots first if the backup would disable the active slot, and update any app rules that depend on a slot before disabling it.
+
+![A partial backup with slots 1, 3 and 5 available to restore](restore-subset.png)
+
+Full backups, including automatic backups, work with v1.0.0 and include the entire macro bank. Partial backups require v1.1.0 or later and contain only the selected profiles and their referenced sequences. If a selected profile has a macro the editor cannot safely separate, use a full backup. Keep backups private. They contain the paired mouse identifier and may include sensitive key sequences.
+
+Before writing changes, the editor checks all 16 sectors against a fresh read and verifies a full recovery backup in `%LOCALAPPDATA%\G604 Profiles\Backups`. Choosing another folder for a manual backup leaves this automatic location unchanged. Each written sector is read back, followed by a full comparison. An interruption can leave some changes applied. There is no automatic retry. Refresh and inspect the mouse before continuing. If needed, open the recovery file shown in the error message with **Restore profiles**. Corrupt directory or profile checksums block normal editing.
 
 After a save error, refresh to check the mouse. The editor retains the draft if the original settings are still on the mouse. If it finds the complete intended changes, it reports success without writing again. If the stored profiles differ from both snapshots, the editor asks before discarding the draft.
 

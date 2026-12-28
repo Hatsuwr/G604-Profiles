@@ -4,7 +4,7 @@ Edit the five onboard profiles on a Logitech G604, save them to the mouse, and c
 
 **[Download for Windows x64](https://github.com/Hatsuwr/G604-Profiles/releases/latest/download/G604-Profiles.exe)** · [Release notes and checksum](https://github.com/Hatsuwr/G604-Profiles/releases/latest) · [Setup and backup guide](docs/guide.md) · [Report an issue](https://github.com/Hatsuwr/G604-Profiles/issues)
 
-One portable executable, about 232 KiB. No installer or service. G HUB does not need to be running. This is an independent project built with assistance from OpenAI Codex.
+One portable executable, about 246 KiB. No installer or service. G HUB does not need to be running. This is an independent project built with assistance from OpenAI Codex.
 
 ![G604 Profiles editor showing the five onboard slots, DPI settings, thumb button map and Standard and G-Shift assignments](docs/editor.png)
 
@@ -12,12 +12,12 @@ One portable executable, about 232 KiB. No installer or service. G HUB does not 
 
 - **Supported setup** — Logitech G604 on the C539 LIGHTSPEED USB receiver, Windows x64 and .NET Framework 4.8. Profile changes require firmware MPM 21.1.14. Bluetooth and other mice are unsupported.
 - **First run** — Download `G604-Profiles.exe` from the release assets or build from source. The binary is unsigned. The release includes a SHA-256 checksum.
-- **Back up first** — Wake the mouse and choose **Back up all slots**. Keep the backup private. It contains the device identifier and may contain old macros.
+- **Back up first** — Wake the mouse and choose **Back up profiles**. All five slots start checked. Choose **Save as…** to name the file and select a folder. Keep the backup private. It contains the device identifier and may contain old macros.
 - **Saving writes to the mouse.** Avoid concurrent edits in G HUB or another utility. Leave the receiver connected until verification finishes. An interrupted save can leave only some changes applied. The app makes a backup before each changed save and checks the written data.
 
 ## What you can change
 
-- Rename, copy, enable and activate slots. Restore an individual slot from a backup.
+- Rename, copy, enable and activate slots. Back up or restore any selection of profiles, including disabled slots. [See how backups work](docs/guide.md#backups-and-limits).
 - Click G4–G9 on the side view to assign shortcuts, media controls, mouse functions or key sequences. Standard and G-Shift have separate assignments.
 - Choose **Modifier key** to assign left or right Ctrl, Shift, Alt or Win on its own. Choose **Keyboard shortcut** to combine keys.
 - Choose **Key sequence** to type or record shortcuts, then set the hold and gap for each step. The editor checks the available onboard space. **Once** is the default. **Repeat while held** and **On press and release** are experimental on the G604. [See examples and test instructions](docs/guide.md#key-sequences).

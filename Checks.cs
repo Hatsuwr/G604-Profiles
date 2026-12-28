@@ -293,6 +293,49 @@ internal class Checks {
     var png=new PngBitmapEncoder();png.Frames.Add(BitmapFrame.Create(bitmap));
     using(var f=File.Create(file))png.Save(f);
  }
+ static void BackupTests(Editor ed,ImageData original){
+    var all=new[]{1,2,3,4,5};
+    var subset=new[]{1,3,5};
+    Check((string)((Button)ed.W.FindName("Backup")).Content=="Back up profiles"&&
+          (string)((Button)ed.W.FindName("Restore")).Content=="Restore profiles","Missing profile actions");
+    foreach(var slots in new[]{all,subset,new[]{4}}){
+        var dlg=Editor.BackupDialog(slots);
+        var scope=slots.Length==5?"All profiles":slots.Length==1?"Slot 4":"Slots 1-3-5";
+        Check(dlg.FileName.Contains(scope)&&Path.GetExtension(dlg.FileName)==".g604"&&
+              dlg.DefaultExt=="g604"&&dlg.AddExtension&&dlg.OverwritePrompt&&dlg.CheckPathExists&&
+              Path.GetFileName(dlg.InitialDirectory)=="Backups","Save As filename, extension or overwrite settings");
+    }
+    foreach(int mode in new[]{0,1,2}){
+        string file=mode==0?null:mode==1?"backup.g604":"backup-slots-1-3-5.g604";
+        var included=mode==2?subset:all;
+        var picker=new ProfilePicker(null,original,included,file);
+        var checks=Controls<CheckBox>(picker).ToArray();
+        Check(checks.Length==5&&picker.Selected.SequenceEqual(included),"Wrong initial selection");
+        for(int n=1;n<=5;n++)Check(checks[n-1].IsEnabled==included.Contains(n)&&
+            checks[n-1].IsChecked==included.Contains(n),"Unavailable slot selectable or disabled profile omitted");
+        RenderPicker(picker,mode==0?"backup-profiles.png":mode==1?"restore-profiles.png":"restore-subset.png");
+        var buttons=Controls<Button>(picker).ToArray();
+        var toggle=buttons.Single(b=>Object.Equals(b.Content,"Clear all"));
+        var accept=buttons.Single(b=>b.IsDefault);
+        Check(Object.Equals(accept.Content,mode==0?"Save as…":"Review restore…"),"Wrong profile action");
+        toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,toggle));
+        Check(picker.Selected.Length==0&&!accept.IsEnabled&&Object.Equals(toggle.Content,"Select all"),"Empty selection accepted");
+        toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,toggle));
+        Check(accept.IsEnabled&&picker.Selected.SequenceEqual(included),"Select all picked an unavailable slot");
+        checks[0].IsChecked=false;
+        int[] selected=null;
+        picker.Review=slots=>{selected=slots;return false;};
+        accept.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,accept));
+        Check(selected.SequenceEqual(included.Skip(1))&&picker.Selected.SequenceEqual(selected),"Review changed the selection");
+        picker.Close();
+    }
+    var sample=original.Copy();
+    foreach(int n in new[]{2,4}){sample.S[0][n*4-2]=1;ImageData.Seal(sample.S[0]);}
+    var summary=ed.RestoreSummary(sample,new[]{2,4});
+    Check(summary.Contains("Slot 2")&&summary.Contains("Slot 4")&&!summary.Contains("Slot 3"),"Incorrect restore summary");
+    Check(ed.Plan().Same(original),"Review modified the draft");
+    Console.WriteLine("Full and partial backup selection, clear/select all, review and cancellation passed.");
+ }
  static void AppTests(Editor ed,ImageData original){
     var x=original.Copy();
     x.S[0][6]=1;ImageData.Seal(x.S[0]);x.Verify();
@@ -429,6 +472,7 @@ internal class Checks {
           build.Style==firmware.Style,"Build label or device detail style is incorrect");
     ModifierTests(ed,x);
     SequenceTests(ed,x);
+    BackupTests(ed,x);
     int dpi=1600,samples=0,connections=0;
     ed.Sensor.Connect=image=>{
       Interlocked.Increment(ref connections);

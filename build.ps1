@@ -9,7 +9,7 @@ try {
   if(Test-Path -LiteralPath 'App.ico') { $argsBuild+=@('/win32icon:App.ico','/resource:App.ico,App.ico') }
   if($Test){$argsBuild+=@('/target:exe','/main:G604.Checks','Checks.cs')} else {$argsBuild+='/target:winexe'}
   $argsBuild+=@('/r:System.Xml.dll','/r:System.Xml.Linq.dll','/r:System.Drawing.dll','/r:System.Windows.Forms.dll')
-  $argsBuild+=@('Theme.cs','Transport.cs','Device.cs','DpiMonitor.cs','Profiles.cs','Sequences.cs','Binding.cs','App.cs',
+  $argsBuild+=@('Theme.cs','Transport.cs','Device.cs','DpiMonitor.cs','Profiles.cs','ProfileBackup.cs','ProfilePicker.cs','Sequences.cs','Binding.cs','App.cs',
      'FocusWatcher.cs','SwitchOptions.cs','AppRulesDialog.cs','SwitchEngine.cs','Session.cs','ProfileHost.cs')
   & "$net\csc.exe" @argsBuild
   if ($LASTEXITCODE -ne 0) { throw 'Build failed' }

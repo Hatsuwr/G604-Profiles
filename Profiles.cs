@@ -64,6 +64,13 @@ internal sealed class ImageData {
     public byte[] Sequence(byte[] b) {
         return MacroBank.Read(b,p=>S[p]);
     }
+    internal void CheckOpaque(ImageData target,byte[] binding){
+        // Unknown instructions may jump to other sectors in the macro bank.
+        int page=Page(binding);
+        Check(page>=6 && page<16 && Word(binding,2)<255 &&
+            Enumerable.Range(6,10).All(k=>target.S[k].SequenceEqual(S[k])),
+            "This profile uses a macro that cannot be moved safely.");
+    }
     // Follow references even from disabled slots and the inactive G-Shift layer.
     internal int[] FreePages(){
         var used=new HashSet<int>(); bool foreign=false;
@@ -224,6 +231,67 @@ internal sealed class MacroBank {
     }
 }
 
+// Allocate once for the entire selection. Every live reference, including
+// disabled profiles and both layers, must remain usable until the last write.
+internal static class RestorePlan {
+    public static ImageData Create(ImageData live,ProfileBackup source,int[] slots){
+        live.Verify();
+        ImageData.Check(slots!=null && slots.Length>0 && slots.Length<=5 &&
+            slots.Distinct().Count()==slots.Length && slots.All(n=>source.Slots.Contains(n)),
+            "Choose profiles that are present in this backup.");
+        var src=source.Image;
+        ImageData.Check(live.Unit==src.Unit && live.Firmware==src.Firmware,"Choose a backup from this G604 and firmware.");
+        var next=live.Copy();
+        var existing=new Dictionary<string,byte[]>();
+        for(int n=1;n<=5;n++)for(int j=0;j<32;j++){
+            var pointer=ImageData.Button(live.S[n],j);
+            if(!ImageData.Macro(pointer))continue;
+            var code=live.Sequence(pointer);
+            if(code!=null)existing[Convert.ToBase64String(code)]=pointer;
+        }
+        var bank=new MacroBank(live.FreePages());
+        foreach(int n in slots.OrderBy(i=>i)){
+            ImageData.Check(n!=live.Current || src.Enabled(n),
+                "This backup disables the active profile in slot "+n+". Activate a different slot or deselect slot "+n+".");
+            var p=next.S[n]=src.S[n].ToArray();
+            ImageData.VerifySlot(p); ImageData.Clicks(p);
+            next.S[0][4*n-2]=(byte)(src.Enabled(n)?1:0);
+            p[0]=1;
+            for(int j=0;j<32;j++){
+                var b=ImageData.Button(p,j);
+                if(!ImageData.Macro(b))continue;
+                var code=src.Sequence(b);
+                if(code==null)continue; // Validate opaque pointers against the final bank below.
+                // Keep unchanged bindings at their current addresses, even
+                // when the same sequence occurs at several locations.
+                var target=ImageData.Button(live.S[n],j);
+                var old=live.Sequence(target);
+                if((old==null || !code.SequenceEqual(old)) &&
+                   !existing.TryGetValue(Convert.ToBase64String(code),out target))
+                    target=bank.Place(code);
+                target.CopyTo(p,32+4*j);
+            }
+            ImageData.Seal(p);
+        }
+        ImageData.Seal(next.S[0]);
+        bank.Commit(next);
+        next.Verify();
+        foreach(int n in slots)for(int j=0;j<32;j++){
+            var b=ImageData.Button(src.S[n],j);
+            if(!ImageData.Macro(b))continue;
+            var code=src.Sequence(b);
+            if(code==null){
+                src.CheckOpaque(live,b);
+                src.CheckOpaque(next,b);
+            }else{
+                var check=next.Sequence(ImageData.Button(next.S[n],j));
+                ImageData.Check(check!=null && check.SequenceEqual(code),"Cannot safely restore the sequence in slot "+n+".");
+            }
+        }
+        return next;
+    }
+}
+
 internal sealed class Draft {
     public readonly int Number;
     public byte[] P;
@@ -240,11 +308,7 @@ internal sealed class Draft {
             if(!ImageData.Macro(b))continue;
             var code=src.Sequence(b);
             if(code==null){
-                // Unknown instructions may jump to other sectors in the macro bank.
-                int page=ImageData.Page(b);
-                ImageData.Check(page>=6 && page<16 && ImageData.Word(b,2)<255 &&
-                    Enumerable.Range(6,10).All(k=>live.S[k].SequenceEqual(src.S[k])),
-                    "This profile uses a macro that cannot be moved safely.");
+                src.CheckOpaque(live,b);
                 continue;
             }
             var existing=live.Sequence(b);

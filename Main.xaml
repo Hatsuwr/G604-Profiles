@@ -70,8 +70,8 @@
    <Button Name="Map4" Style="{StaticResource ThumbKey}" Canvas.Left="131" Canvas.Top="51" Content="G4"/>
   </Canvas>
  </Viewbox>
- <Button Name="Backup" Content="Back up all slots" Margin="0,0,0,7"/>
- <Button Name="Restore" Content="Restore this slot…"/>
+ <Button Name="Backup" Content="Back up profiles" Margin="0,0,0,7"/>
+ <Button Name="Restore" Content="Restore profiles"/>
  </StackPanel></ScrollViewer>
  </Border>
 

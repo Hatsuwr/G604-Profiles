@@ -165,7 +165,11 @@ internal class Editor {
         B("Revert").IsEnabled=idle&&dirty;
         B("Activate").IsEnabled=idle&&!dirty&&Live.Enabled(slot)&&Live.Current!=slot;
         B("Activate").Content=Live!=null&&Live.Current==slot?"In use":"Use slot "+slot;
-        B("Backup").IsEnabled=idle&&!dirty;
+        foreach(string id in new[]{"Backup","Restore"}){
+            B(id).IsEnabled=idle&&!dirty;
+            B(id).ToolTip=dirty?"Save or revert edits first.":null;
+            ToolTipService.SetShowOnDisabled(B(id),true);
+        }
         B("Activate").ToolTip=dirty?"Save or revert edits first.":Live!=null&&!Live.Enabled(slot)?"Enable this slot and save it first.":"Use this slot on the mouse.";
         ToolTipService.SetShowOnDisabled(B("Activate"),true);
     }
@@ -301,22 +305,74 @@ internal class Editor {
         menu.PlacementTarget=B("Copy");menu.IsOpen=true;
     }
 
+    const string BackupFilter="G604 backup (*.g604)|*.g604";
+    internal static SaveFileDialog BackupDialog(int[] slots){
+        string scope=slots.Length==5?"All profiles":(slots.Length==1?"Slot ":"Slots ")+String.Join("-",slots);
+        return new SaveFileDialog{
+            Title="Save profile backup",Filter=BackupFilter,DefaultExt=".g604",AddExtension=true,
+            InitialDirectory=folder,CheckPathExists=true,OverwritePrompt=true,RestoreDirectory=true,
+            FileName="G604 - "+scope+" - "+DateTime.Now.ToString("yyyy-MM-dd HHmmss")+".g604"
+        };
+    }
     void Backup(){
         try {
-            var path=Live.Backup(folder,"manual");
-            Status("Backed up all five slots. Use Restore this slot to load an earlier copy.");
-            Theme.Notice(W,"Backup saved","Saved the last verified snapshot of the mouse to\n\n"+path);
+            var picker=new ProfilePicker(W,Live,Enumerable.Range(1,5).ToArray());
+            string path=null;
+            picker.Review=slots=>{
+                try{
+                    Directory.CreateDirectory(folder);
+                    var dialog=BackupDialog(slots);
+                    if(dialog.ShowDialog(picker)!=true)return false;
+                    path=dialog.FileName;
+                    // A dotted name can look like a different extension to
+                    // Windows. Confirm the final name if we have to append .g604.
+                    bool append=!path.EndsWith(".g604",StringComparison.OrdinalIgnoreCase);
+                    if(append)path+=".g604";
+                    bool replace=File.Exists(path);
+                    if(append && replace && !Theme.Notice(picker,"Replace backup?",path+" already exists.","Replace",true))
+                        return false;
+                    ProfileBackup.SaveAs(Live,slots,path,replace);
+                    return true;
+                }catch(Exception e){Theme.Notice(picker,"Could not save backup",e.Message);return false;}
+            };
+            if(picker.ShowDialog()!=true)return;
+            string saved="Backed up "+SlotNames(picker.Selected)+".";
+            Status(saved);
+            Theme.Notice(W,"Backup saved",saved+"\n\n"+path);
         }catch(Exception e){Warn(e.Message);}
     }
+    static string SlotNames(int[] slots){
+        return slots.Length==5?"all five profiles":(slots.Length==1?"slot ":"slots ")+String.Join(", ",slots);
+    }
     void Restore(){
-        if(!MayDrop())return;
-        var dlg=new OpenFileDialog{Filter="G604 backup (*.g604)|*.g604",Title="Load slot "+slot+" from a backup"};
+        var dlg=new OpenFileDialog{Filter=BackupFilter,Title="Restore profiles"};
         if(Directory.Exists(folder))dlg.InitialDirectory=folder;
         if(dlg.ShowDialog(W)!=true)return;
         try {
-            var src=ImageData.Load(dlg.FileName);
-            var d=new Draft(Live,slot);d.Import(Live,src,slot); d.Enabled=src.Enabled(slot);
-            draft=d;Fill();Mark();Status("Loaded slot "+slot+" from backup for review. Nothing has been saved to the mouse.");
+            var backup=ProfileBackup.Load(dlg.FileName);
+            ImageData.Check(Live.Unit==backup.Image.Unit && Live.Firmware==backup.Image.Firmware,
+                "Choose a backup from this G604 and firmware.");
+            var picker=new ProfilePicker(W,backup.Image,backup.Slots,dlg.FileName);
+            ImageData before=null,plan=null;
+            int[] changed=null;
+            picker.Review=slots=>{
+                try {
+                    before=Live.Copy();
+                    plan=RestorePlan.Create(before,backup,slots);
+                    changed=slots.Where(n=>before.Enabled(n)!=plan.Enabled(n)||!before.S[n].SequenceEqual(plan.S[n])).ToArray();
+                    if(changed.Length==0)return true;
+                    foreach(int n in changed)
+                        ImageData.Check(!Resident||!host.Options.Uses(n)||plan.Enabled(n),
+                            "Slot "+n+" is used for app switching. Change the rule or deselect this slot before restoring it as disabled.");
+                    return Theme.Notice(picker,"Restore "+SlotNames(changed)+"?",RestoreSummary(plan,changed),"Restore to mouse",true);
+                }catch(Exception e){Theme.Notice(picker,"Check the selected profiles",e.Message);return false;}
+            };
+            if(picker.ShowDialog()!=true)return;
+            if(changed.Length==0){
+                Status("The selected profiles already match the mouse. Nothing was written.");return;
+            }
+            Run("Restoring "+SlotNames(changed)+"…",d=>d.Save(before,plan,changed,folder),slot,
+                "Restored and verified "+SlotNames(changed)+".");
         }catch(Exception e){Warn(e.Message);}
     }
     public ImageData Plan(){
@@ -341,7 +397,7 @@ internal class Editor {
         draft.P[1]=(byte)Def.SelectedIndex;draft.P[2]=(byte)Shift.SelectedIndex; draft.Enabled=Enabled.IsChecked==true;
         return draft.Plan(Live);
     }
-    string Summary(ImageData p){
+    string Changes(ImageData p,int slot){
         var a=Live.S[slot];var b=p.S[slot];
         var lines=new List<string>();
         if(ImageData.Name(a)!=ImageData.Name(b))lines.Add("Name    "+Live.Label(slot)+"  →  "+p.Label(slot));
@@ -362,8 +418,15 @@ internal class Editor {
                 (before==after?"Sequence or timing changed ("+after+")":before+"  →  "+after));
         }
         if(lines.Count==0)lines.Add("Replace slot data from the selected profile");
-        string detail=string.Join("\n",lines);
-        return "Save these changes to slot "+slot+"?\n\n"+detail+"\n\nThe utility will back up all slots first. Avoid other edits, check the battery and keep the receiver connected until verification finishes.";
+        return string.Join("\n",lines);
+    }
+    string Summary(ImageData p){
+        return "Save these changes to slot "+slot+"?\n\n"+Changes(p,slot)+"\n\nThe utility will back up all slots first. Avoid other edits, check the battery and keep the receiver connected until verification finishes.";
+    }
+    internal string RestoreSummary(ImageData plan,int[] changed){
+        var details=changed.Select(n=>"Slot "+n+"    "+plan.Label(n)+"\n"+Changes(plan,n));
+        return "Only the changes below will be written. All five profiles will be backed up first. Keep the receiver connected until verification finishes.\n\n"+
+            string.Join("\n\n",details);
     }
     void Save(){
         try {
@@ -374,7 +437,7 @@ internal class Editor {
             }
             if(!Confirm("Write to G604 memory",Summary(p)))return;
             pendingSave=p;previous=Live;
-            Run("Backing up and saving slot "+slot+"…",d=>d.Save(Live,p,slot,folder),slot,"Saved and verified slot "+slot+". A backup of the prior settings is available under Restore this slot.");
+            Run("Backing up and saving slot "+slot+"…",d=>d.Save(Live,p,slot,folder),slot,"Saved and verified slot "+slot+". The previous settings are available under Restore profiles.");
         }catch(Exception ex){Warn(ex.Message);}
     }
     void Switch(int n){

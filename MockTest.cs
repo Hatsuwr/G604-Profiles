@@ -297,9 +297,156 @@ internal static class MockTest {
             Expect(m.runtime.SequenceEqual(new[]{"select 2","select 2"}),"selection command retried");VerifyOrder(m);
         });
     }
+    static void ProfileBackupTests(){
+        // Keep source files separate so VerifyBefore counts just the automatic backup.
+        int[] all={1,2,3,4,5};
+        Func<ImageData,int[],string> export=(image,slots)=>{
+            string dir=Path.Combine(folder,"source");
+            Directory.CreateDirectory(dir);
+            string path=Path.Combine(dir,Guid.NewGuid().ToString("N")+".g604");
+            ProfileBackup.SaveAs(image,slots,path,false);
+            return path;
+        };
+        Test("Save As respects the chosen filename, overwrite consent and failed replacement",delegate{
+            var m=new Mouse();Name(m.s[3],"Spare");var x=m.Open().Read();
+            Directory.CreateDirectory(folder);
+            string path=Path.Combine(folder,"My profiles \u2013 \u65e5\u672c.g604");
+            int[] pick={3};
+            ProfileBackup.SaveAs(x,all,path,false);
+            Expect(ImageData.Load(path).Same(x),"named full backup changed");
+            var original=File.ReadAllBytes(path);
+            Fails<IOException>(()=>ProfileBackup.SaveAs(x,pick,path,false),"");
+            Expect(File.ReadAllBytes(path).SequenceEqual(original),"overwrote without consent");
+            Guarded(()=>ProfileBackup.SaveAs(x,new int[0],path,true),"");
+            using(File.Open(path,FileMode.Open,FileAccess.Read,FileShare.None))
+                Fails<IOException>(()=>ProfileBackup.SaveAs(x,pick,path,true),"");
+            Expect(File.ReadAllBytes(path).SequenceEqual(original),"failed replacement damaged original");
+            ProfileBackup.SaveAs(x,pick,path,true);
+            var saved=ProfileBackup.Load(path);
+            Expect(saved.Slots.SequenceEqual(pick)&&saved.Image.Label(3)=="Spare","partial replacement did not verify");
+            ProfileBackup.SaveAs(x,all,path,true);
+            Expect(ImageData.Load(path).Same(x),"full replacement did not verify");
+            Expect(Directory.GetFileSystemEntries(folder).Single()==path,"unexpected temporary file");m.Clean();
+        });
+        Test("all 31 backup selections and 211 valid restore selections preserve the other slots",delegate{
+            var m=new Mouse{mode=1};var x=m.Open().Read();var src=x.Copy();
+            foreach(int n in all){
+                Name(src.S[n],"Saved "+n);
+                src.S[0][4*n-2]=(byte)(n%2);
+            }
+            Seal(src.S[0]);
+            Func<int,int[]> selected=bits=>all.Where(n=>(bits&(1<<(n-1)))!=0).ToArray();
+            int count=0;
+            for(int mask=1;mask<=31;mask++){
+                var slots=selected(mask);
+                var saved=ProfileBackup.Load(export(src,slots.Reverse().ToArray()));
+                Expect(saved.Slots.SequenceEqual(slots),"wrong slot numbers in file");
+                for(int sub=mask;sub!=0;sub=(sub-1)&mask){
+                    var pick=selected(sub);
+                    var restored=RestorePlan.Create(x,saved,pick);
+                    foreach(int n in all){
+                        var wanted=pick.Contains(n)?src:x;
+                        Expect(wanted.S[n].SequenceEqual(restored.S[n])&&wanted.Enabled(n)==restored.Enabled(n),
+                            "incorrect slot "+n+" in "+mask+"/"+sub);
+                    }
+                    count++;
+                }
+            }
+            Expect(count==211,"incomplete selection coverage");m.Clean();
+        });
+        Test("opaque macros require a full backup and matching storage",delegate{
+            var m=new Mouse();new byte[]{0,7,0,0}.CopyTo(m.s[2],48);Seal(m.s[2]);
+            m.s[7][0]=0x80;
+            var x=m.Open().Read();
+            Guarded(()=>export(x,new[]{2}),"all five");
+            var backup=ProfileBackup.Load(export(x,all));
+            Expect(RestorePlan.Create(x,backup,new[]{2}).Same(x),"could not preserve original macro");
+            var other=x.Copy();other.S[7][0]=0xff;
+            Guarded(()=>RestorePlan.Create(other,backup,new[]{2}),"macro");
+            other=x.Copy();other.Unit="other";
+            Guarded(()=>RestorePlan.Create(other,backup,new[]{1}),"G604");
+            m.Clean();
+        });
+        Test("disabled-only backup excludes unselected names and unrelated macro bytes",delegate{
+            var m=new Mouse();Name(m.s[1],"Private profile");Name(m.s[3],"Archived");
+            Tap(5).CopyTo(m.s[7],0);Tap(26).CopyTo(m.s[7],10);Tap(27).CopyTo(m.s[12],0);
+            new byte[]{0,7,0,0}.CopyTo(m.s[3],48);Seal(m.s[3]);
+            new byte[]{0,7,0,10}.CopyTo(m.s[1],48);Seal(m.s[1]);
+            var x=m.Open().Read();string path=export(x,new[]{3});
+            var saved=ProfileBackup.Load(path);var bytes=File.ReadAllBytes(path);
+            Expect(saved.Slots.SequenceEqual(new[]{3})&&!saved.Image.Enabled(3)&&saved.Image.Label(3)=="Archived","wrong disabled slot");
+            Expect(saved.Image.Sequence(ImageData.Button(saved.Image.S[3],4)).SequenceEqual(Tap(5)),"missing selected sequence");
+            foreach(var secret in new[]{Encoding.Unicode.GetBytes("Private profile"),Tap(26),Tap(27)})
+                Expect(!BitConverter.ToString(bytes).Contains(BitConverter.ToString(secret)),"unselected data in export");
+            bytes[bytes.Length/2]^=1;File.WriteAllBytes(path+".bad",bytes);
+            Guarded(()=>ProfileBackup.Load(path+".bad"),"");m.Clean();
+        });
+        Test("all-slot export is legacy compatible and can restore one or all five slots",delegate{
+            var m=new Mouse{mode=1};var h=m.Open();var x=h.Read();var source=x.Copy();
+            foreach(int n in all)Name(source.S[n],"Saved "+n);
+            source.S[0][14]=1;Seal(source.S[0]);
+            string path=export(source,all);
+            Expect(ImageData.Load(path).Same(source),"full export lost legacy compatibility");
+            var backup=ProfileBackup.Load(path);
+            Expect(backup.Slots.SequenceEqual(all),"missing slots in full backup");
+            var single=RestorePlan.Create(x,backup,new[]{4});
+            Expect(single.Enabled(4)&&single.Label(4)=="Saved 4"&&all.Where(n=>n!=4).All(n=>single.S[n].SequenceEqual(x.S[n])),
+                   "single-slot selection changed another profile");
+            var plan=RestorePlan.Create(x,backup,all);
+            Expect(h.Save(x,plan,all,folder).Same(source),"full restore mismatch");
+            VerifyOrder(m,1,2,3,4,5,0);VerifyBefore(x);
+            Expect(m.runtime.Count==0,"renaming active slot reset DPI");
+            var previous=ProfileBackup.Load(Files().Single());
+            Expect(RestorePlan.Create(source,previous,all).Same(x),"cannot recover from automatic backup");
+        });
+        Test("batch restore shares a long sequence, protects unchecked slots and skips a repeated save",delegate{
+            var original=new Mouse().Open().Read();var d=new Draft(original,2){Enabled=true};
+            var code=LongSequence(4);d.Extra[4]=code;Name(d.P,"Work");
+            var src=d.Plan(original);ImageData.Button(src.S[2],4).CopyTo(src.S[5],32+20*4);Name(src.S[5],"Spare");
+            int[] slots={2,5};var backup=ProfileBackup.Load(export(src,slots));
+            var m=new Mouse{mode=1};m.Enable(5);Tap(22).CopyTo(m.s[7],0);
+            new byte[]{0,7,0,0}.CopyTo(m.s[1],48);Seal(m.s[1]);
+            for(int p=10;p<16;p++)m.s[p][0]=0xa5; // Only pages 8 and 9 can be staged.
+            var h=m.Open();var x=h.Read();var plan=RestorePlan.Create(x,backup,slots);
+            var y=h.Save(x,plan,slots,folder);var a=ImageData.Button(y.S[2],4);var b=ImageData.Button(y.S[5],20);
+            Expect(y.Enabled(2)&&!y.Enabled(5)&&y.Label(2)=="Work"&&y.Label(5)=="Spare","names or enabled flags lost");
+            Expect(a.SequenceEqual(b)&&y.Sequence(a).SequenceEqual(code),"shared macro lost across layers");
+            Expect(new[]{1,3,4,6,7,10,11,12,13,14,15}.All(p=>y.S[p].SequenceEqual(x.S[p])),"unselected sector changed");
+            Expect(h.Save(y,RestorePlan.Create(y,backup,slots),slots,folder).Same(y),"repeated restore changed data");
+            Expect(m.runtime.Count==0,"unrelated slot reselected");VerifyOrder(m,8,9,2,5,0);VerifyBefore(x);
+        });
+        Test("invalid selections, missing profiles and disabling the active profile fail before writing",delegate{
+            var m=new Mouse{mode=1};var h=m.Open();var x=h.Read();
+            var source=new Mouse();source.Enable(2);source.s[0][2]=0;Seal(source.s[0]);
+            var partial=ProfileBackup.Load(export(source.Open().Read(),new[]{1,2}));
+            foreach(var invalid in new[]{new int[0],new[]{2,2},new[]{0},new[]{6}}){
+                Guarded(()=>export(x,invalid),"");
+                Guarded(()=>RestorePlan.Create(x,partial,invalid),"");
+                Guarded(()=>h.Save(x,x,invalid,folder),"");
+            }
+            Guarded(()=>RestorePlan.Create(x,partial,new[]{2,3}),"");
+            Guarded(()=>RestorePlan.Create(x,partial,new[]{1,2}),"");
+            var plan=Edit(x,2,false).Plan(x);
+            Name(plan.S[4],"Unexpected");Guarded(()=>h.Save(x,plan,new[]{2,3},folder),"");
+            plan.S[4]=x.S[4].ToArray();Name(m.s[5],"Newer");
+            Guarded(()=>h.Save(x,plan,new[]{2,3},folder),"");
+            m.Clean();Expect(Files().Length==0,"failed preflight created a backup");
+        });
+        Test("interrupted batch preserves one recovery image and leaves the directory untouched",delegate{
+            var m=new Mouse();var h=m.Open();var x=h.Read();
+            var first=Edit(x,2,false).Plan(x);var plan=Edit(first,4,false).Plan(first);
+            m.before=(op,p)=>{if(op==0x70&&m.sector==4)throw new TimeoutException("profile interrupted");};
+            var failure=Fails<IOException>(()=>h.Save(x,plan,new[]{2,4},folder),"");
+            VerifyBefore(x);
+            Expect(failure.Message.Contains(Files()[0])&&m.started.SequenceEqual(new[]{2,4})&&m.committed.SequenceEqual(new[]{2}),
+                   "missing recovery path or retried profile");
+            Expect(m.s[0].SequenceEqual(x.S[0])&&m.s[4].SequenceEqual(x.S[4]),"partial batch enabled unfinished profile");
+        });
+    }
     static void Workflows(){
         MonitorTests();
         AutoTests();
+        ProfileBackupTests();
         Test("slot zero is never a valid switch target",delegate{
             var m=new Mouse();var d=m.Open();var initial=d.Read();
             Guarded(()=>d.Switch(initial,0),"profile");m.Clean();
